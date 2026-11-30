@@ -3,6 +3,14 @@ main = "src/worker.ts"
 compatibility_date = "2025-04-01"
 compatibility_flags = ["nodejs_compat"]
 
+[[durable_objects.bindings]]
+name = "REALTIME_HUB"
+class_name = "RealtimeHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RealtimeHub"]
+
 # Optional: uncomment after creating an R2 bucket (`npx wrangler r2 bucket create wacrm-media`)
 # [[r2_buckets]]
 # binding = "MEDIA_BUCKET"

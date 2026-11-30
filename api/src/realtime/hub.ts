@@ -91,11 +91,26 @@ export function subscribeAccountEvents(
   };
 }
 
+type ExternalEmitter = (accountId: string, event: RealtimeTableEvent) => void;
+let externalEmitter: ExternalEmitter | null = null;
+
+export function setExternalRealtimeEmitter(fn: ExternalEmitter | null): void {
+  externalEmitter = fn;
+}
+
 export function emitAccountEvent(
   accountId: string | null | undefined,
   event: RealtimeTableEvent
 ): void {
   if (!accountId) return;
+
+  if (externalEmitter) {
+    try {
+      externalEmitter(accountId, event);
+    } catch {
+      // ignore
+    }
+  }
 
   const wsSet = wsSubscribers.get(accountId);
   if (wsSet && wsSet.size > 0) {
