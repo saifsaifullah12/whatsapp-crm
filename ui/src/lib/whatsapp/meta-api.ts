@@ -870,7 +870,7 @@ export interface SendTypingIndicatorArgs {
   accessToken: string
   /** Meta's wamid of the INBOUND message we're about to answer — must
    *  come from a received-message webhook, not one of our own sends. */
-  messageId: string 
+  messageId: string
 }
 
 /**
