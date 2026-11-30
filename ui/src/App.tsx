@@ -9,6 +9,7 @@ import {
 } from "react-router-dom";
 import { fetchAuthSnapshot } from "@/lib/api-client";
 import { DashboardShell } from "@/pages/dashboard/dashboard-shell";
+import { IosSpinner } from "./components/ui/ios-spinner";
 
 const LoginPage = lazy(() => import("@/pages/auth/login"));
 const SignupPage = lazy(() => import("@/pages/auth/signup"));
@@ -38,17 +39,21 @@ const SettingsPage = lazy(() => import("@/pages/dashboard/settings"));
 /** Full-screen centered spinner — used while auth state is being resolved. */
 function AuthLoader() {
   return (
-    <div className="flex min-h-screen w-full items-center justify-center bg-background">
-      <div className="h-8 w-8 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-    </div>
+      <div className="flex h-screen items-center justify-center bg-background">
+        <div className="flex flex-col items-center gap-3">
+          <IosSpinner size="lg" className="text-primary" />
+        </div>
+      </div>
   );
 }
 
 function PageLoader() {
   return (
-    <div className="flex min-h-[40vh] w-full items-center justify-center">
-      <div className="h-7 w-7 animate-spin rounded-full border-2 border-primary border-t-transparent" />
-    </div>
+    <div className="flex h-screen items-center justify-center bg-background">
+        <div className="flex flex-col items-center gap-3">
+          <IosSpinner size="lg" className="text-primary" />
+        </div>
+      </div>
   );
 }
 

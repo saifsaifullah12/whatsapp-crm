@@ -21,6 +21,7 @@ import type {
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { formatRelative } from "@/lib/automations/trigger-meta"
+import { IosSpinner } from "@/components/ui/ios-spinner"
 
 export default function AutomationLogsPage() {
   const { id } = useParams<{ id: string }>()
@@ -75,7 +76,7 @@ export default function AutomationLogsPage() {
   if (!automation || logs === null) {
     return (
       <div className="flex h-64 items-center justify-center">
-        <Loader2 className="h-6 w-6 animate-spin text-primary" />
+        <IosSpinner size="md" className="text-primary" />
       </div>
     )
   }

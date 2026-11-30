@@ -16,6 +16,7 @@ import { downloadMediaMessage } from "@/lib/media/download";
 import { shouldDownloadDocumentClick } from "@/lib/media/document-click";
 import { useMediaBlobUrl } from "@/hooks/use-media-blob-url";
 import { resolveApiUrl } from "@/lib/api-fetch";
+import { IosSpinner } from "../ui/ios-spinner";
 
 /**
  * The media renderers behind `<MessageBubble>`'s image / video / audio /
@@ -138,7 +139,7 @@ export function MediaImageBubble({
   if (status !== "ready" || !src) {
     return (
       <MediaPlaceholder>
-        <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+        <IosSpinner size="md" className="text-primary" />
       </MediaPlaceholder>
     );
   }

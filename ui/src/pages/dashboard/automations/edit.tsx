@@ -12,6 +12,7 @@ import {
   type ServerStepNode,
 } from "@/components/automations/automation-builder"
 import type { AutomationTriggerType } from "@/types"
+import { IosSpinner } from "@/components/ui/ios-spinner"
 
 export default function EditAutomationPage() {
   const { id } = useParams<{ id: string }>()
@@ -63,7 +64,7 @@ export default function EditAutomationPage() {
   if (!initial) {
     return (
       <div className="flex h-screen items-center justify-center">
-        <Loader2 className="h-6 w-6 animate-spin text-primary" />
+        <IosSpinner size="md" className="text-primary" />
       </div>
     )
   }
