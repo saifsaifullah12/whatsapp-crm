@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 
 for (const envFile of [".env.local", ".env"]) {
@@ -217,6 +218,65 @@ function adaptSqlForNeon(sql: string): string {
   return kept.join("\n\n");
 }
 
+const DB_DIR = path.dirname(fileURLToPath(import.meta.url));
+
+function resolveDbSubdir(subdir: "migrations" | "ci"): string {
+  const localDir = path.resolve(DB_DIR, subdir);
+  if (fs.existsSync(localDir)) {
+    return localDir;
+  }
+  return path.resolve(process.cwd(), "src", "db", subdir);
+}
+
+/**
+ * Strip Supabase-specific Storage/Realtime/Role checks from ci/verify-schema.sql
+ * when running against standard Neon Postgres (where storage.buckets and
+ * anon/authenticated/service_role roles do not exist).
+ */
+function adaptVerifySqlForNeon(sql: string): string {
+  return sql
+    .replace(
+      /IF to_regclass\('storage\.buckets'\)[\s\S]*?RAISE EXCEPTION 'the flow-media bucket row was not created \(migration 016\)';\s*END IF;/,
+      ""
+    )
+    .replace(
+      /IF EXISTS \(\s*SELECT 1 FROM pg_policies[\s\S]*?RAISE EXCEPTION\s*'the scoped storage SELECT policies are missing — migration 043 did not apply';\s*END IF;/,
+      ""
+    )
+    .replace(
+      /IF EXISTS \(\s*SELECT 1\s*FROM unnest\(ARRAY\[[\s\S]*?migration 044 did not apply';\s*END IF;/,
+      ""
+    )
+    .replace(
+      /IF has_function_privilege\('anon', 'public\.dashboard_overview\(integer,text\)', 'EXECUTE'\) THEN[\s\S]*?END IF;/,
+      ""
+    );
+}
+
+export async function verifySchema() {
+  const pool = getPool();
+  const client = await pool.connect();
+
+  try {
+    const ciDir = resolveDbSubdir("ci");
+    const verifyPath = path.join(ciDir, "verify-schema.sql");
+    if (!fs.existsSync(verifyPath)) {
+      console.warn(`[migrate] verify-schema.sql not found at ${verifyPath}, skipping.`);
+      return;
+    }
+
+    const rawSql = fs.readFileSync(verifyPath, "utf8");
+    const hasStorage = await client.query<{ exists: boolean }>(
+      "SELECT to_regclass('storage.buckets') IS NOT NULL AS exists"
+    );
+    const sql = hasStorage.rows[0]?.exists ? rawSql : adaptVerifySqlForNeon(rawSql);
+    await client.query(sql);
+    console.log("[migrate] schema verification passed.");
+  } finally {
+    client.release();
+  }
+}
+
 export async function runMigrations() {
   const pool = getPool();
   const client = await pool.connect();
@@ -224,14 +284,7 @@ export async function runMigrations() {
   try {
     await client.query(BOOTSTRAP_SQL);
 
-    // Ensure stub roles exist only if needed? No — we stripped role targets,
-    // and we check what migrations are in ../supabase/migrations.
-    const migrationsDir = path.resolve(
-      process.cwd(),
-      "..",
-      "supabase",
-      "migrations"
-    );
+    const migrationsDir = resolveDbSubdir("migrations");
     const files = fs
       .readdirSync(migrationsDir)
       .filter((f) => f.endsWith(".sql"))
@@ -268,6 +321,8 @@ export async function runMigrations() {
   } finally {
     client.release();
   }
+
+  await verifySchema();
 }
 
 if (
