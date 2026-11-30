@@ -1,5 +1,6 @@
 import { NextResponse, after } from '@/lib/http'
 import { createPgClient } from '@/db/pg-client'
+import { emitAccountEvent } from '@/realtime/hub'
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption'
 import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api'
 import { mirrorInboundMedia } from '@/lib/whatsapp/mirror-inbound-media'
@@ -516,7 +517,10 @@ async function lookupInternalIdByMetaId(
 ): Promise<string | null> {
   const { data, error } = await supabaseAdmin()
     .from('messages')
-    .select('id')
+    // Keep the complete persisted row. It is sent straight to subscribed
+    // inboxes below, so the UI can render the inbound bubble from the
+    // WebSocket frame rather than making another API query.
+    .select('*')
     .eq('message_id', metaId)
     .eq('conversation_id', conversationId)
     .maybeSingle()
@@ -767,6 +771,74 @@ async function processMessage(
       message.id
     )
     return
+  }
+
+  // Publish the exact row that was committed from Meta's webhook. This is
+  // deliberately adjacent to the inbound write instead of relying only on
+  // the generic query-adapter hook: the inbox is a latency-sensitive path
+  // and must receive the message payload immediately, with no UI refetch.
+  emitAccountEvent(accountId, {
+    table: 'messages',
+    eventType: 'INSERT',
+    new: insertedRows[0],
+  })
+  emitAccountEvent(accountId, {
+    table: 'conversations',
+    eventType: 'UPDATE',
+    new: {
+      ...conversation,
+      contact: contactRecord,
+      last_message_text: contentText ?? '',
+      last_message_at: receivedAt,
+      last_inbound_at: receivedAt,
+      unread_count: Number(conversation.unread_count ?? 0) + 1,
+    },
+  })
+
+  // An inbound customer message is an in-app notification as well as an
+  // inbox event. Prefer the assigned agent; unassigned threads fall back to
+  // the WhatsApp connection owner so a message is never silently orphaned.
+  const notificationRecipient = conversation.assigned_agent_id ?? configOwnerUserId
+  try {
+    const notifications = supabaseAdmin()
+    const { data: existingNotification, error: findNotificationError } = await notifications
+      .from('notifications')
+      .select('id')
+      .eq('account_id', accountId)
+      .eq('user_id', notificationRecipient)
+      .eq('type', 'new_message_received')
+      .eq('conversation_id', conversation.id)
+      .is('read_at', null)
+      .maybeSingle()
+    if (findNotificationError) throw findNotificationError
+
+    const notificationPayload = {
+      title: 'New customer message',
+      body: contentText || `[${message.type}]`,
+      created_at: new Date().toISOString(),
+    }
+    const { error: notificationError } = existingNotification
+      ? await notifications
+          .from('notifications')
+          .update(notificationPayload)
+          .eq('id', existingNotification.id)
+      : await notifications
+          .from('notifications')
+          .insert({
+            account_id: accountId,
+            user_id: notificationRecipient,
+            type: 'new_message_received',
+            conversation_id: conversation.id,
+            contact_id: contactRecord.id,
+            ...notificationPayload,
+          })
+    if (notificationError) {
+      console.error('[webhook] failed to create inbound notification:', notificationError.message)
+    }
+  } catch (notificationError) {
+    // Notifications are helpful, but must never block persistence or the
+    // live delivery of the actual customer message.
+    console.error('[webhook] failed to create inbound notification:', notificationError)
   }
 
   const isFirstInboundMessage = await claimFirstInboundMessage(

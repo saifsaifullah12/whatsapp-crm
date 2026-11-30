@@ -19,8 +19,28 @@ type TableInvalidationListener = (table: string) => void;
 
 let socket: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let disconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectAttempt = 0;
 let isConnected = false;
+
+function safeCloseSocket(ws: WebSocket | null): void {
+  if (!ws) return;
+  try {
+    if (ws.readyState === WebSocket.CONNECTING) {
+      ws.onopen = () => {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      };
+    } else if (ws.readyState === WebSocket.OPEN) {
+      ws.close();
+    }
+  } catch {
+    // ignore
+  }
+}
 
 const invalidationListeners = new Set<TableInvalidationListener>();
 
@@ -87,7 +107,18 @@ function dispatchEvent(data: RealtimeEventPayload): void {
 }
 
 function ensureConnected(): void {
-  if (typeof window === "undefined" || socket) return;
+  if (typeof window === "undefined") return;
+  if (disconnectTimer) {
+    clearTimeout(disconnectTimer);
+    disconnectTimer = null;
+  }
+  if (
+    socket &&
+    (socket.readyState === WebSocket.CONNECTING ||
+      socket.readyState === WebSocket.OPEN)
+  ) {
+    return;
+  }
   if (activeChannels.size === 0) return;
 
   const url = getWebSocketUrl();
@@ -110,11 +141,21 @@ function ensureConnected(): void {
 
       if (msg.type === "ready") {
         isConnected = true;
+        if (import.meta.env.DEV) {
+          console.debug("[realtime] connected");
+        }
         notifyStatus("SUBSCRIBED");
         return;
       }
 
       if (msg.type === "db_change" && msg.table && msg.eventType) {
+        if (import.meta.env.DEV) {
+          console.debug("[realtime] event", {
+            table: msg.table,
+            eventType: msg.eventType,
+            id: msg.new?.id ?? msg.old?.id,
+          });
+        }
         dispatchEvent({
           table: msg.table,
           eventType: msg.eventType,
@@ -131,10 +172,23 @@ function ensureConnected(): void {
     // onclose handles reconnect
   };
 
-  ws.onclose = () => {
+  ws.onclose = (event) => {
     isConnected = false;
     notifyStatus("CHANNEL_ERROR");
     if (socket === ws) socket = null;
+
+    // Browsers only report a generic "WebSocket connection failed" at the
+    // constructor call. Keep the useful close details here so an actual
+    // rejected upgrade or a dropped connection can be diagnosed without
+    // guessing from the React stack trace. Normal cleanup is intentionally
+    // silent (React Strict Mode performs it once in development).
+    if (event.code !== 1000 && activeChannels.size > 0) {
+      console.warn("[realtime] socket closed", {
+        code: event.code,
+        reason: event.reason || "No close reason supplied",
+        wasClean: event.wasClean,
+      });
+    }
 
     if (activeChannels.size > 0 && !reconnectTimer) {
       const delay = Math.min(10_000, 1000 * Math.pow(2, reconnectAttempt));
@@ -148,13 +202,17 @@ function ensureConnected(): void {
 }
 
 export function resetRealtimeConnection(): void {
+  if (disconnectTimer) {
+    clearTimeout(disconnectTimer);
+    disconnectTimer = null;
+  }
   if (reconnectTimer) {
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
   reconnectAttempt = 0;
   if (socket) {
-    socket.close();
+    safeCloseSocket(socket);
     socket = null;
   }
   isConnected = false;
@@ -211,14 +269,22 @@ export function removeRealtimeChannel(
   if (!handle) return;
   activeChannels.delete(handle.name);
   if (activeChannels.size === 0) {
-    if (reconnectTimer) {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = null;
+    if (disconnectTimer) {
+      clearTimeout(disconnectTimer);
     }
-    if (socket) {
-      socket.close();
-      socket = null;
-    }
-    isConnected = false;
+    disconnectTimer = setTimeout(() => {
+      disconnectTimer = null;
+      if (activeChannels.size === 0) {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        if (socket) {
+          safeCloseSocket(socket);
+          socket = null;
+        }
+        isConnected = false;
+      }
+    }, 500);
   }
 }

@@ -30,10 +30,26 @@ export interface AuthUser {
  * Known FK relationships for PostgREST-style embedded selects like
  * `contact:contacts(*)` or `assignee:profiles!deals_assigned_to_fkey(*)`.
  */
-const FK_MAP: Record<string, { localCol: string; remoteCol: string }> = {
+interface FkDefinition {
+  localCol: string;
+  remoteCol: string;
+  isMany?: boolean;
+}
+
+const FK_MAP: Record<string, FkDefinition> = {
   // BaseTable->TargetTable[!hint]
   "conversations->contacts": { localCol: "contact_id", remoteCol: "id" },
+  "contacts->conversations": {
+    localCol: "id",
+    remoteCol: "contact_id",
+    isMany: true,
+  },
   "messages->conversations": { localCol: "conversation_id", remoteCol: "id" },
+  "conversations->messages": {
+    localCol: "id",
+    remoteCol: "conversation_id",
+    isMany: true,
+  },
   "deals->pipeline_stages": { localCol: "stage_id", remoteCol: "id" },
   "deals->contacts": { localCol: "contact_id", remoteCol: "id" },
   "deals->profiles!deals_assigned_to_fkey": {
@@ -49,15 +65,80 @@ const FK_MAP: Record<string, { localCol: string; remoteCol: string }> = {
     localCol: "contact_id",
     remoteCol: "id",
   },
+  "broadcasts->broadcast_recipients": {
+    localCol: "id",
+    remoteCol: "broadcast_id",
+    isMany: true,
+  },
   "automation_logs->automations": {
     localCol: "automation_id",
     remoteCol: "id",
   },
   "automation_logs->contacts": { localCol: "contact_id", remoteCol: "id" },
+  "automations->automation_logs": {
+    localCol: "id",
+    remoteCol: "automation_id",
+    isMany: true,
+  },
   "flow_runs->contacts": { localCol: "contact_id", remoteCol: "id" },
   "flow_runs->flows": { localCol: "flow_id", remoteCol: "id" },
+  "flows->flow_runs": {
+    localCol: "id",
+    remoteCol: "flow_id",
+    isMany: true,
+  },
   "contact_tags->tags": { localCol: "tag_id", remoteCol: "id" },
   "contact_tags->contacts": { localCol: "contact_id", remoteCol: "id" },
+  "contacts->contact_tags": {
+    localCol: "id",
+    remoteCol: "contact_id",
+    isMany: true,
+  },
+  "tags->contact_tags": {
+    localCol: "id",
+    remoteCol: "tag_id",
+    isMany: true,
+  },
+  "contacts->contact_custom_values": {
+    localCol: "id",
+    remoteCol: "contact_id",
+    isMany: true,
+  },
+  "contact_custom_values->contacts": {
+    localCol: "contact_id",
+    remoteCol: "id",
+  },
+  "contact_custom_values->custom_fields": {
+    localCol: "custom_field_id",
+    remoteCol: "id",
+  },
+  "contacts->contact_notes": {
+    localCol: "id",
+    remoteCol: "contact_id",
+    isMany: true,
+  },
+  "contact_notes->contacts": {
+    localCol: "contact_id",
+    remoteCol: "id",
+  },
+  "pipelines->pipeline_stages": {
+    localCol: "id",
+    remoteCol: "pipeline_id",
+    isMany: true,
+  },
+  "pipeline_stages->pipelines": {
+    localCol: "pipeline_id",
+    remoteCol: "id",
+  },
+  "message_reactions->messages": {
+    localCol: "message_id",
+    remoteCol: "id",
+  },
+  "messages->message_reactions": {
+    localCol: "id",
+    remoteCol: "message_id",
+    isMany: true,
+  },
   "profiles->accounts": { localCol: "account_id", remoteCol: "id" },
   "whatsapp_config->accounts": { localCol: "account_id", remoteCol: "id" },
 };
@@ -170,6 +251,7 @@ interface ParsedRelation {
   columnsSql: string;
   localCol: string;
   remoteCol: string;
+  isMany: boolean;
   subRelations: ParsedRelation[];
   plainCols: string[];
 }
@@ -197,6 +279,7 @@ function parseSelectSpec(
         FK_MAP[`${baseTable}->${targetTable}`] ?? {
           localCol: `${targetTable.replace(/s$/, "")}_id`,
           remoteCol: "id",
+          isMany: false,
         };
       const parsedSub = parseSelectSpec(targetTable, innerCols);
       relations.push({
@@ -207,6 +290,7 @@ function parseSelectSpec(
         columnsSql: innerCols,
         localCol: fk.localCol,
         remoteCol: fk.remoteCol,
+        isMany: Boolean(fk.isMany),
         subRelations: parsedSub.relations,
         plainCols: parsedSub.plainCols,
       });
@@ -681,35 +765,94 @@ class PgQueryBuilder<Result = any[] | null> implements PromiseLike<QueryResponse
     ): string[] => {
       const exprs: string[] = [];
       for (const rel of rels) {
-        const myAlias = `t${aliasCounter++}`;
-        aliasMap.set(rel.table, myAlias);
-        aliasMap.set(rel.alias, myAlias);
+        if (rel.isMany) {
+          const myAlias = `m${aliasCounter++}`;
+          aliasMap.set(rel.table, myAlias);
+          aliasMap.set(rel.alias, myAlias);
 
-        const joinType = rel.inner ? "INNER JOIN" : "LEFT JOIN";
-        joinClauses.push(
-          `${joinType} public.${quoteIdent(rel.table)} ${myAlias} ON ${parentAlias}.${quoteIdent(rel.localCol)} = ${myAlias}.${quoteIdent(rel.remoteCol)}`
-        );
+          const innerJoins: string[] = [];
+          const innerNestedExprs: string[] = [];
 
-        const childPlain = rel.plainCols.includes("*")
-          ? `to_jsonb(${myAlias}.*)`
-          : `jsonb_build_object(${rel.plainCols
-              .map((c) => `'${c}', ${myAlias}.${quoteIdent(c)}`)
-              .join(", ")})`;
+          const childPlain =
+            rel.plainCols.length === 0 || rel.plainCols.includes("*")
+              ? `to_jsonb(${myAlias}.*)`
+              : `jsonb_build_object(${rel.plainCols
+                  .map((c) => `'${c}', ${myAlias}.${quoteIdent(c)}`)
+                  .join(", ")})`;
 
-        let objExpr = childPlain;
-        if (rel.subRelations.length > 0) {
-          const nestedExprs = attachRelations(
-            myAlias,
-            rel.table,
-            rel.subRelations
+          let rowExpr = childPlain;
+          if (rel.subRelations.length > 0) {
+            for (const subRel of rel.subRelations) {
+              const subAlias = `m${aliasCounter++}`;
+              aliasMap.set(subRel.table, subAlias);
+              aliasMap.set(subRel.alias, subAlias);
+
+              const subJoinType = subRel.inner ? "INNER JOIN" : "LEFT JOIN";
+              innerJoins.push(
+                `${subJoinType} public.${quoteIdent(subRel.table)} ${subAlias} ON ${myAlias}.${quoteIdent(subRel.localCol)} = ${subAlias}.${quoteIdent(subRel.remoteCol)}`
+              );
+
+              const subChildPlain =
+                subRel.plainCols.length === 0 || subRel.plainCols.includes("*")
+                  ? `to_jsonb(${subAlias}.*)`
+                  : `jsonb_build_object(${subRel.plainCols
+                      .map((c) => `'${c}', ${subAlias}.${quoteIdent(c)}`)
+                      .join(", ")})`;
+
+              let subObjExpr = subChildPlain;
+              if (subRel.subRelations.length > 0) {
+                const deepExprs = attachRelations(
+                  subAlias,
+                  subRel.table,
+                  subRel.subRelations
+                );
+                subObjExpr = `(${subObjExpr} || jsonb_build_object(${deepExprs.join(", ")}))`;
+              }
+
+              const subGuarded = `CASE WHEN ${subAlias}.${quoteIdent(subRel.remoteCol)} IS NULL THEN NULL ELSE ${subObjExpr} END`;
+              innerNestedExprs.push(`'${subRel.alias}', ${subGuarded}`);
+            }
+            rowExpr = `(${rowExpr} || jsonb_build_object(${innerNestedExprs.join(", ")}))`;
+          }
+
+          const arrayExpr = `(SELECT COALESCE(jsonb_agg(${rowExpr}), '[]'::jsonb) FROM public.${quoteIdent(rel.table)} ${myAlias} ${innerJoins.join(" ")} WHERE ${myAlias}.${quoteIdent(rel.remoteCol)} = ${parentAlias}.${quoteIdent(rel.localCol)})`;
+
+          exprs.push(`'${rel.alias}', ${arrayExpr}`);
+          if (parentAlias === "t0") {
+            jsonSelectFields.push(`${arrayExpr} AS ${quoteIdent(rel.alias)}`);
+          }
+        } else {
+          const myAlias = `t${aliasCounter++}`;
+          aliasMap.set(rel.table, myAlias);
+          aliasMap.set(rel.alias, myAlias);
+
+          const joinType = rel.inner ? "INNER JOIN" : "LEFT JOIN";
+          joinClauses.push(
+            `${joinType} public.${quoteIdent(rel.table)} ${myAlias} ON ${parentAlias}.${quoteIdent(rel.localCol)} = ${myAlias}.${quoteIdent(rel.remoteCol)}`
           );
-          objExpr = `(${objExpr} || jsonb_build_object(${nestedExprs.join(", ")}))`;
-        }
 
-        const guarded = `CASE WHEN ${myAlias}.${quoteIdent(rel.remoteCol)} IS NULL THEN NULL ELSE ${objExpr} END`;
-        exprs.push(`'${rel.alias}', ${guarded}`);
-        if (parentAlias === "t0") {
-          jsonSelectFields.push(`${guarded} AS ${quoteIdent(rel.alias)}`);
+          const childPlain =
+            rel.plainCols.length === 0 || rel.plainCols.includes("*")
+              ? `to_jsonb(${myAlias}.*)`
+              : `jsonb_build_object(${rel.plainCols
+                  .map((c) => `'${c}', ${myAlias}.${quoteIdent(c)}`)
+                  .join(", ")})`;
+
+          let objExpr = childPlain;
+          if (rel.subRelations.length > 0) {
+            const nestedExprs = attachRelations(
+              myAlias,
+              rel.table,
+              rel.subRelations
+            );
+            objExpr = `(${objExpr} || jsonb_build_object(${nestedExprs.join(", ")}))`;
+          }
+
+          const guarded = `CASE WHEN ${myAlias}.${quoteIdent(rel.remoteCol)} IS NULL THEN NULL ELSE ${objExpr} END`;
+          exprs.push(`'${rel.alias}', ${guarded}`);
+          if (parentAlias === "t0") {
+            jsonSelectFields.push(`${guarded} AS ${quoteIdent(rel.alias)}`);
+          }
         }
       }
       return exprs;
@@ -824,19 +967,34 @@ class PgQueryBuilder<Result = any[] | null> implements PromiseLike<QueryResponse
     }
 
     const needRowsForRealtime = REALTIME_TABLES.has(this.table);
+    // PostgreSQL exposes whether an ON CONFLICT DO UPDATE row was inserted
+    // through the system `xmax` column.  We need that distinction for the
+    // replacement realtime service: an inbound message is written with an
+    // idempotent upsert, and publishing every upsert as UPDATE means the
+    // inbox never adds a genuinely new inbound message.
+    const realtimeOperationSql =
+      isUpsert && needRowsForRealtime
+        ? ", (xmax = 0) AS __realtime_inserted"
+        : "";
     const returningSql =
-      this.wantReturning || needRowsForRealtime ? "RETURNING *" : "";
+      this.wantReturning || needRowsForRealtime
+        ? `RETURNING *${realtimeOperationSql}`
+        : "";
 
     const sql = `INSERT INTO public.${quoteIdent(this.table)} (${colsSql}) VALUES ${valuesClauses.join(", ")} ${conflictSql} ${returningSql}`;
     const res = await client.query(sql, params);
 
     if (needRowsForRealtime) {
-      for (const r of res.rows) {
-        const acctId = await resolveAccountIdForRealtime(this.table, r);
+      for (const rawRow of res.rows) {
+        const { __realtime_inserted, ...row } = rawRow as Record<string, unknown> & {
+          __realtime_inserted?: boolean;
+        };
+        const acctId = await resolveAccountIdForRealtime(this.table, row);
         emitAccountEvent(acctId, {
           table: this.table,
-          eventType: isUpsert ? "UPDATE" : "INSERT",
-          new: r,
+          eventType:
+            isUpsert && __realtime_inserted === false ? "UPDATE" : "INSERT",
+          new: row,
         });
       }
     }
@@ -845,7 +1003,16 @@ class PgQueryBuilder<Result = any[] | null> implements PromiseLike<QueryResponse
       return { data: null, error: null };
     }
 
-    const hydrated = await this.hydrateReturnedRows(client, res.rows);
+    // `__realtime_inserted` is internal transport metadata, never part of
+    // the PostgREST-compatible row returned to callers.
+    const returnedRows = res.rows.map((row) => {
+      const { __realtime_inserted: _internal, ...result } = row as Record<
+        string,
+        unknown
+      >;
+      return result;
+    });
+    const hydrated = await this.hydrateReturnedRows(client, returnedRows);
     return this.finalizeRows(hydrated, null);
   }
 
@@ -861,6 +1028,21 @@ class PgQueryBuilder<Result = any[] | null> implements PromiseLike<QueryResponse
     }
 
     const params: unknown[] = [];
+    // `notifications` rows are inserted by the database's
+    // `on_conversation_assigned` AFTER trigger. Unlike Supabase Realtime,
+    // this adapter only sees the conversation UPDATE, so record a DB-side
+    // timestamp before the statement and publish the trigger-created rows
+    // immediately afterwards.
+    const mayCreateAssignmentNotifications =
+      this.table === "conversations" &&
+      entries.some(([column]) => column === "assigned_agent_id");
+    const notificationMarker = mayCreateAssignmentNotifications
+      ? (
+          await client.query<{ event_created_at: string }>(
+            "SELECT clock_timestamp() AS event_created_at"
+          )
+        ).rows[0]?.event_created_at
+      : undefined;
     const setSql = entries
       .map(([k, v]) => {
         params.push(serializeValue(v, colMap.get(k)));
@@ -885,6 +1067,26 @@ class PgQueryBuilder<Result = any[] | null> implements PromiseLike<QueryResponse
           eventType: "UPDATE",
           new: r,
         });
+      }
+    }
+
+    if (notificationMarker && res.rows.length > 0) {
+      const conversationIds = res.rows
+        .map((row) => row.id)
+        .filter((id): id is string => typeof id === "string");
+      if (conversationIds.length > 0) {
+        const { rows: notifications } = await client.query<Record<string, unknown>>(
+          `SELECT * FROM public.notifications
+           WHERE conversation_id = ANY($1::uuid[]) AND created_at >= $2::timestamptz`,
+          [conversationIds, notificationMarker]
+        );
+        for (const notification of notifications) {
+          emitAccountEvent(notification.account_id as string | undefined, {
+            table: "notifications",
+            eventType: "INSERT",
+            new: notification,
+          });
+        }
       }
     }
 

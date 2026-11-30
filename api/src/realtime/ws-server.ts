@@ -24,17 +24,21 @@ export function attachRealtimeWebSocket(server: HttpServer): WebSocketServer {
           return;
         }
 
-        const queryToken = url.searchParams.get("token");
-        const token =
-          extractRequestToken(
-            typeof req.headers.authorization === "string"
-              ? req.headers.authorization
-              : null,
-            typeof req.headers.cookie === "string" ? req.headers.cookie : null
-          ) || queryToken;
+        const queryToken = url.searchParams.get("token")?.trim() || null;
+        const cookieOrHeaderToken = extractRequestToken(
+          typeof req.headers.authorization === "string"
+            ? req.headers.authorization
+            : null,
+          typeof req.headers.cookie === "string" ? req.headers.cookie : null
+        );
 
-        const auth = await authenticateToken(token);
+        let auth = queryToken ? await authenticateToken(queryToken) : null;
+        if (!auth && cookieOrHeaderToken && cookieOrHeaderToken !== queryToken) {
+          auth = await authenticateToken(cookieOrHeaderToken);
+        }
+
         if (!auth) {
+          console.warn("[ws/realtime] 401 Unauthorized upgrade attempt");
           socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
           socket.destroy();
           return;
@@ -46,13 +50,14 @@ export function attachRealtimeWebSocket(server: HttpServer): WebSocketServer {
         );
         const accountId = rows[0]?.account_id;
         if (!accountId) {
+          console.warn("[ws/realtime] 403 No account associated with user", auth.user.id);
           socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
           socket.destroy();
           return;
         }
 
         wss.handleUpgrade(req, socket, head, (ws: WebSocket) => {
-          const unsubscribe = subscribeAccountSocket(accountId, ws);
+          const unsubscribe = subscribeAccountSocket(accountId, ws, auth.user.id);
           ws.send(JSON.stringify({ type: "ready" }));
           ws.on("close", () => {
             unsubscribe();

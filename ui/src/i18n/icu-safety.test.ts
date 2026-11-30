@@ -54,7 +54,7 @@ function icuHostileKeys(): string[] {
 }
 
 function tsxFiles(dir: string): string[] {
-  return readdirSync(dir).flatMap((entry) => {
+  return readdirSync(dir).flatMap((entry: string) => {
     const full = join(dir, entry);
     if (statSync(full).isDirectory()) return tsxFiles(full);
     return full.endsWith('.tsx') ? [full] : [];

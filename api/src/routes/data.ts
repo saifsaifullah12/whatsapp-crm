@@ -295,6 +295,10 @@ export function createDataRouter(): Router {
           q = q.eq("account_id", ctx.accountId).eq("user_id", ctx.userId);
         } else if (body.table === "member_presence" && isWrite) {
           q = q.eq("account_id", ctx.accountId).eq("user_id", ctx.userId);
+        } else if (body.table === "notifications") {
+          // Notifications are account-owned for storage, but visible only
+          // to their recipient (matching the realtime hub's filtering).
+          q = q.eq("account_id", ctx.accountId).eq("user_id", ctx.userId);
         } else if (DIRECT_ACCOUNT_TABLES.has(body.table)) {
           q = q.eq("account_id", ctx.accountId);
         } else if (CHILD_PARENT_SCOPE[body.table] && body.op !== "insert" && body.op !== "upsert") {

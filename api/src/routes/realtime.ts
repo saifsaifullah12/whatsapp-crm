@@ -37,7 +37,7 @@ export function createRealtimeRouter(): Router {
     res.flushHeaders?.();
     res.write("event: ready\ndata: {\"ok\":true}\n\n");
 
-    const unsubscribe = subscribeAccountEvents(accountId, res);
+    const unsubscribe = subscribeAccountEvents(accountId, res, auth.user.id);
     res.on("close", () => {
       unsubscribe();
       res.end();

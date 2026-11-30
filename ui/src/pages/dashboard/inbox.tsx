@@ -260,13 +260,6 @@ function InboxPageInner() {
                 : c,
             ),
           );
-        } else {
-          // First time we're seeing this conv: the conv-INSERT event
-          // hasn't landed yet, or was missed. Hydrate from the DB so
-          // the row surfaces with its `contact` joined; the conv-UPDATE
-          // event the webhook emits right after the message INSERT will
-          // converge state when it arrives.
-          hydrateConversation(newMsg.conversation_id);
         }
       }
 
@@ -277,7 +270,7 @@ function InboxPageInner() {
         );
       }
     },
-    [activeConversation, hydrateConversation]
+    [activeConversation]
   );
 
   // Handle realtime conversation events
@@ -300,7 +293,6 @@ function InboxPageInner() {
             if (prev.some((c) => c.id === conv.id)) return prev;
             return [conv, ...prev];
           });
-          hydrateConversation(conv.id);
         }
       }
 
@@ -328,7 +320,15 @@ function InboxPageInner() {
           // — fetch the row so it surfaces with its contact joined. The
           // patch contained in `conv` will already be reflected in what
           // the hydrate fetch returns.
-          hydrateConversation(conv.id);
+          setConversations((prev) => {
+            const existing = prev.find((c) => c.id === conv.id);
+            if (!existing) return [conv, ...prev];
+            return prev.map((c) =>
+              c.id === conv.id
+                ? { ...c, ...conv, contact: conv.contact ?? c.contact }
+                : c,
+            );
+          });
         }
 
         // Update active conversation if it changed
@@ -339,7 +339,7 @@ function InboxPageInner() {
         }
       }
     },
-    [activeConversation, hydrateConversation]
+    [activeConversation]
   );
 
   // Subscribe to realtime. The `isConnected` flag below feeds the
