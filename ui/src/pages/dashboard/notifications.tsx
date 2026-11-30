@@ -13,6 +13,7 @@ import { toast } from "sonner";
 import { useLocale, useTranslations } from 'use-intl';
 import { getDateLocale } from "@/i18n/date-locale";
 import { notificationText } from "@/lib/notifications/notification-text";
+import { IosSpinner } from "@/components/ui/ios-spinner";
 
 // Icon per notification type. Only one type exists today
 // (conversation_assigned) but this keeps future types a one-line add.
@@ -193,7 +194,7 @@ export default function NotificationsPage() {
   if (notifications === null) {
     return (
       <div className="flex h-64 items-center justify-center">
-        <Loader2 className="h-6 w-6 animate-spin text-primary" />
+        <IosSpinner size="md" className="text-primary" />
       </div>
     );
   }

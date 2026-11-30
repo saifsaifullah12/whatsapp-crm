@@ -18,6 +18,7 @@ import { useCan } from '@/hooks/use-can';
 import { GatedButton } from '@/components/ui/gated-button';
 import { getBroadcastStatus } from '@/lib/broadcast-status';
 import { useTranslations } from 'use-intl';
+import { IosSpinner } from '@/components/ui/ios-spinner';
 
 /**
  * Poll cadence while any broadcast is sending. Kept modest so we don't
@@ -135,7 +136,7 @@ export default function BroadcastsPage() {
   if (loading) {
     return (
       <div className="flex h-64 items-center justify-center">
-        <Loader2 className="h-6 w-6 animate-spin text-primary" />
+        <IosSpinner size="md" className="text-primary" />
       </div>
     );
   }
