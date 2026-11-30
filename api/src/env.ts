@@ -8,4 +8,3 @@ for (const envFile of [".env.local", ".env"]) {
     dotenv.config({ path: full });
   }
 }
-
