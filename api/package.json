@@ -9,6 +9,8 @@
   },
   "scripts": {
     "dev": "tsx watch src/server.ts",
+    "cf:dev": "wrangler dev",
+    "cf:deploy": "wrangler deploy",
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/server.js",
     "db:migrate": "tsx src/db/migrate.ts",
@@ -17,12 +19,15 @@
     "test:watch": "vitest"
   },
   "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "@neondatabase/serverless": "^1.2.2",
     "@types/multer": "^2.3.0",
     "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.2",
     "date-fns": "^4.4.0",
     "dotenv": "^16.5.0",
     "express": "^5.1.0",
+    "hono": "^4.13.23",
     "multer": "^2.5.0",
     "pg": "^8.23.1",
     "use-intl": "^4.14.9",
@@ -33,6 +38,7 @@
     "@types/node": "^22.0.0",
     "tsx": "^4.19.3",
     "typescript": "^5.8.2",
-    "vitest": "^3.1.1"
+    "vitest": "^3.1.1",
+    "wrangler": "^4.169.1"
   }
 }

@@ -1,4 +1,3 @@
-import type { Response as ExpressResponse } from "express";
 import { WebSocket } from "ws";
 
 export type RealtimeEventType = "INSERT" | "UPDATE" | "DELETE";
@@ -10,7 +9,11 @@ export interface RealtimeTableEvent {
   old?: Record<string, unknown>;
 }
 
-type SseSubscriber = { res: ExpressResponse; userId: string };
+export interface SseSink {
+  write: (chunk: string) => void | Promise<void>;
+}
+
+type SseSubscriber = { res: SseSink; userId: string };
 
 const sseSubscribers = new Map<string, Set<SseSubscriber>>();
 type SocketSubscriber = { ws: WebSocket; userId: string };
@@ -58,7 +61,7 @@ export function subscribeAccountSocket(
 
 export function subscribeAccountEvents(
   accountId: string,
-  res: ExpressResponse,
+  res: SseSink,
   userId: string
 ): () => void {
   let set = sseSubscribers.get(accountId);

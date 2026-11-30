@@ -1,4 +1,5 @@
-import { Router, type Request, type Response } from "express";
+import { Hono, type Context } from "hono";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { getCurrentAccount, toErrorResponse } from "@/lib/auth/account";
 import { hasMinRole, type AccountRole } from "@/lib/auth/roles";
 import { requestContextStorage } from "@/lib/request-context";
@@ -124,14 +125,14 @@ interface SerializedQuery {
   single?: "single" | "maybeSingle";
 }
 
-function parseBody(req: Request): Record<string, unknown> {
-  if (Buffer.isBuffer(req.body)) {
-    return JSON.parse(req.body.toString("utf8") || "{}") as Record<
-      string,
-      unknown
-    >;
+async function parseBody(c: Context): Promise<Record<string, unknown>> {
+  try {
+    const raw = await c.req.text();
+    if (!raw.trim()) return {};
+    return JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return {};
   }
-  return (req.body ?? {}) as Record<string, unknown>;
 }
 
 function minWriteRoleFor(table: string): AccountRole {
@@ -167,44 +168,41 @@ async function fetchOwnedParentIds(
   return rows.map((r) => r.id);
 }
 
-function runWithRequestContext<T>(req: Request, fn: () => Promise<T>): Promise<T> {
+function runWithRequestContext<T>(c: Context, fn: () => Promise<T>): Promise<T> {
   return requestContextStorage.run(
     {
-      authorization:
-        typeof req.headers.authorization === "string"
-          ? req.headers.authorization
-          : null,
-      cookieHeader:
-        typeof req.headers.cookie === "string" ? req.headers.cookie : null,
+      authorization: c.req.header("authorization") ?? null,
+      cookieHeader: c.req.header("cookie") ?? null,
       setCookies: [],
     },
     fn
   );
 }
 
-export function createDataRouter(): Router {
-  const router = Router();
+export function createDataRouter(): Hono {
+  const router = new Hono();
 
-  router.post("/query", async (req: Request, res: Response) => {
+  router.post("/query", async (c) => {
     try {
-      await runWithRequestContext(req, async () => {
+      return await runWithRequestContext(c, async () => {
         const ctx = await getCurrentAccount();
-        const body = parseBody(req) as unknown as SerializedQuery;
+        const body = (await parseBody(c)) as unknown as SerializedQuery;
 
         if (!body || !ALLOWED_TABLES.has(body.table)) {
-          res.status(400).json({ data: null, error: { message: "Table not allowed" } });
-          return;
+          return c.json({ data: null, error: { message: "Table not allowed" } }, 400);
         }
 
         const isWrite = body.op !== "select";
         if (isWrite) {
           const neededRole = minWriteRoleFor(body.table);
           if (!hasMinRole(ctx.role, neededRole)) {
-            res.status(403).json({
-              data: null,
-              error: { message: `Insufficient role (requires ${neededRole})` },
-            });
-            return;
+            return c.json(
+              {
+                data: null,
+                error: { message: `Insufficient role (requires ${neededRole})` },
+              },
+              403
+            );
           }
         }
 
@@ -222,11 +220,13 @@ export function createDataRouter(): Router {
             : [body.payload as Record<string, unknown>];
 
           if (body.table === "profiles" || body.table === "accounts") {
-            res.status(403).json({
-              data: null,
-              error: { message: "Direct insert into this table is forbidden" },
-            });
-            return;
+            return c.json(
+              {
+                data: null,
+                error: { message: "Direct insert into this table is forbidden" },
+              },
+              403
+            );
           }
 
           if (DIRECT_ACCOUNT_TABLES.has(body.table)) {
@@ -247,11 +247,13 @@ export function createDataRouter(): Router {
               ctx.accountId
             );
             if (!ok) {
-              res.status(403).json({
-                data: null,
-                error: { message: "Parent record not found in account" },
-              });
-              return;
+              return c.json(
+                {
+                  data: null,
+                  error: { message: "Parent record not found in account" },
+                },
+                403
+              );
             }
           }
 
@@ -276,11 +278,13 @@ export function createDataRouter(): Router {
           }
         } else if (body.op === "delete") {
           if (body.table === "profiles" || body.table === "accounts") {
-            res.status(403).json({
-              data: null,
-              error: { message: "Direct delete from this table is forbidden" },
-            });
-            return;
+            return c.json(
+              {
+                data: null,
+                error: { message: "Direct delete from this table is forbidden" },
+              },
+              403
+            );
           }
           q = q.delete(body.deleteOpts);
           if (body.select) {
@@ -354,20 +358,23 @@ export function createDataRouter(): Router {
           }
         }
 
-        res.json(result);
+        return c.json(result);
       });
     } catch (err) {
       const resp = toErrorResponse(err);
-      const body = await resp.json();
-      res.status(resp.status).json({ data: null, error: { message: body.error } });
+      const body = (await resp.json()) as { error?: string };
+      return c.json(
+        { data: null, error: { message: body.error } },
+        resp.status as ContentfulStatusCode
+      );
     }
   });
 
-  router.post("/rpc", async (req: Request, res: Response) => {
+  router.post("/rpc", async (c) => {
     try {
-      await runWithRequestContext(req, async () => {
+      return await runWithRequestContext(c, async () => {
         const ctx = await getCurrentAccount();
-        const body = parseBody(req);
+        const body = await parseBody(c);
         const fn = typeof body.fn === "string" ? body.fn : "";
         const args =
           body.args && typeof body.args === "object"
@@ -375,20 +382,22 @@ export function createDataRouter(): Router {
             : {};
 
         if (!ALLOWED_RPCS.has(fn)) {
-          res.status(400).json({ data: null, error: { message: "RPC not allowed" } });
-          return;
+          return c.json({ data: null, error: { message: "RPC not allowed" } }, 400);
         }
 
         const db = createPgClient({
           user: { id: ctx.userId, email: "" },
         });
         const result = await db.rpc(fn, args);
-        res.json(result);
+        return c.json(result);
       });
     } catch (err) {
       const resp = toErrorResponse(err);
-      const body = await resp.json();
-      res.status(resp.status).json({ data: null, error: { message: body.error } });
+      const body = (await resp.json()) as { error?: string };
+      return c.json(
+        { data: null, error: { message: body.error } },
+        resp.status as ContentfulStatusCode
+      );
     }
   });
 

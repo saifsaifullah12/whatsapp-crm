@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Hono } from "hono";
 import { adaptRoute } from "@/lib/http";
 
 import * as accountRoute from "./account/route";
@@ -73,14 +73,14 @@ import { createDataRouter } from "./data";
 import { createRealtimeRouter } from "./realtime";
 import { createStorageRouter } from "./storage";
 
-export function createApiRouter(): Router {
-  const router = Router();
+export function createApiRouter(): Hono {
+  const router = new Hono();
 
   // Core split-backend endpoints (Auth, Realtime SSE, Storage, Data Gateway)
-  router.use("/auth", createAuthRouter());
-  router.use("/realtime", createRealtimeRouter());
-  router.use("/storage", createStorageRouter());
-  router.use("/data", createDataRouter());
+  router.route("/auth", createAuthRouter());
+  router.route("/realtime", createRealtimeRouter());
+  router.route("/storage", createStorageRouter());
+  router.route("/data", createDataRouter());
 
   // Account
   router.get("/account", adaptRoute(accountRoute.GET));

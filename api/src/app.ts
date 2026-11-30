@@ -1,57 +1,50 @@
-import express, { type NextFunction, type Request, type Response } from "express";
+import { Hono } from "hono";
 import { corsMiddleware } from "@/middleware/cors";
 import { createApiRouter } from "@/routes";
 
-export function createApp() {
-  const app = express();
-  app.disable("x-powered-by");
-  app.set("trust proxy", true);
+export function createApp(): Hono {
+  const app = new Hono();
 
-  // Baseline security headers for API responses
-  app.use((_req: Request, res: Response, next: NextFunction) => {
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("X-Frame-Options", "DENY");
-    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-    res.setHeader("Cache-Control", "no-store");
-    next();
-  });
-
-  app.use(corsMiddleware);
-
-  // Keep the raw byte buffer intact for every non-multipart route so Web
-  // Request adapters (including Meta's HMAC-SHA256 webhook signature check)
-  // read exact bytes, while allowing multer to parse multipart/form-data uploads.
-  const rawBodyParser = express.raw({
-    type: "*/*",
-    limit: "25mb",
-  });
-  app.use((req: Request, res: Response, next: NextFunction) => {
-    const contentType = req.headers["content-type"] || "";
-    if (contentType.toLowerCase().startsWith("multipart/form-data")) {
-      next();
-      return;
-    }
-    rawBodyParser(req, res, next);
-  });
-
-  app.get("/health", (_req: Request, res: Response) => {
-    res.json({ ok: true });
-  });
-
-  app.use("/api", createApiRouter());
-
-  app.use((_req: Request, res: Response) => {
-    res.status(404).json({ error: "Not found" });
-  });
-
-  app.use(
-    (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
-      console.error("[express] unhandled error:", err);
-      if (!res.headersSent) {
-        res.status(500).json({ error: "Internal server error" });
+  // Sync Cloudflare Workers `env` bindings into `process.env` when running on Workers
+  app.use("*", async (c, next) => {
+    const env = c.env as Record<string, unknown> | undefined;
+    if (env && typeof env === "object") {
+      for (const [k, v] of Object.entries(env)) {
+        if (typeof v === "string" && process.env[k] === undefined) {
+          process.env[k] = v;
+        }
       }
     }
-  );
+    await next();
+  });
+
+  // Baseline security headers for API responses
+  app.use("*", async (c, next) => {
+    await next();
+    c.header("X-Content-Type-Options", "nosniff");
+    c.header("X-Frame-Options", "DENY");
+    c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+    if (!c.res.headers.has("Cache-Control")) {
+      c.header("Cache-Control", "no-store");
+    }
+  });
+
+  app.use("*", corsMiddleware);
+
+  app.get("/health", (c) => {
+    return c.json({ ok: true });
+  });
+
+  app.route("/api", createApiRouter());
+
+  app.notFound((c) => {
+    return c.json({ error: "Not found" }, 404);
+  });
+
+  app.onError((err, c) => {
+    console.error("[hono] unhandled error:", err);
+    return c.json({ error: "Internal server error" }, 500);
+  });
 
   return app;
 }

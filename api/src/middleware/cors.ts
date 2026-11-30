@@ -1,4 +1,4 @@
-import type { NextFunction, Request, Response } from "express";
+import type { Context, Next } from "hono";
 import { resolveCorsOrigin } from "@/lib/cors";
 
 const DEFAULT_ALLOWED_HEADERS =
@@ -7,47 +7,48 @@ const ALLOWED_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 const EXPOSED_HEADERS =
   "Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset";
 
-export function corsMiddleware(
-  req: Request,
-  res: Response,
-  next: NextFunction
-): void {
-  const originHeader =
-    typeof req.headers.origin === "string" ? req.headers.origin : null;
+export async function corsMiddleware(c: Context, next: Next): Promise<Response | void> {
+  const originHeader = c.req.header("origin") ?? null;
   const corsOrigin = resolveCorsOrigin(originHeader);
-  const requestedHeaders =
-    typeof req.headers["access-control-request-headers"] === "string"
-      ? req.headers["access-control-request-headers"]
-      : null;
+  const requestedHeaders = c.req.header("access-control-request-headers") ?? null;
+
+  if (c.req.method === "OPTIONS" && corsOrigin) {
+    const headers = new Headers({
+      "Access-Control-Allow-Origin": corsOrigin,
+      "Access-Control-Allow-Credentials": "true",
+      "Access-Control-Allow-Methods": ALLOWED_METHODS,
+      "Access-Control-Allow-Headers":
+        requestedHeaders?.trim() || DEFAULT_ALLOWED_HEADERS,
+      "Access-Control-Expose-Headers": EXPOSED_HEADERS,
+      "Access-Control-Max-Age": "86400",
+      Vary: "Origin",
+    });
+    return new Response(null, { status: 204, headers });
+  }
+
+  await next();
 
   if (corsOrigin) {
-    res.setHeader("Access-Control-Allow-Origin", corsOrigin);
-    res.setHeader("Access-Control-Allow-Credentials", "true");
-    res.setHeader("Access-Control-Allow-Methods", ALLOWED_METHODS);
-    res.setHeader(
+    c.header("Access-Control-Allow-Origin", corsOrigin);
+    c.header("Access-Control-Allow-Credentials", "true");
+    c.header("Access-Control-Allow-Methods", ALLOWED_METHODS);
+    c.header(
       "Access-Control-Allow-Headers",
       requestedHeaders?.trim() || DEFAULT_ALLOWED_HEADERS
     );
-    res.setHeader("Access-Control-Expose-Headers", EXPOSED_HEADERS);
-    res.setHeader("Access-Control-Max-Age", "86400");
+    c.header("Access-Control-Expose-Headers", EXPOSED_HEADERS);
+    c.header("Access-Control-Max-Age", "86400");
 
-    const existingVary = res.getHeader("Vary");
+    const existingVary = c.res.headers.get("Vary");
     if (!existingVary) {
-      res.setHeader("Vary", "Origin");
+      c.header("Vary", "Origin");
     } else if (
-      !String(existingVary)
+      !existingVary
         .split(",")
         .map((v) => v.trim().toLowerCase())
         .includes("origin")
     ) {
-      res.setHeader("Vary", `${String(existingVary)}, Origin`);
+      c.header("Vary", `${existingVary}, Origin`);
     }
   }
-
-  if (req.method === "OPTIONS" && corsOrigin) {
-    res.status(204).end();
-    return;
-  }
-
-  next();
 }

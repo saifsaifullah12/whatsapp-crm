@@ -1,48 +1,48 @@
 import { createHash, randomBytes } from "node:crypto";
-import { Router, type Request, type Response } from "express";
+import { Hono, type Context } from "hono";
+import { deleteCookie, setCookie } from "hono/cookie";
 import { getPool } from "@/db/pool";
 import { hashPassword, verifyPassword } from "@/auth/password";
 import { AUTH_COOKIE_NAME, signAuthToken } from "@/auth/jwt";
 import { authenticateToken, extractRequestToken } from "@/auth/request-auth";
 
-function parseJsonBody(req: Request): Record<string, unknown> {
-  if (Buffer.isBuffer(req.body)) {
-    const raw = req.body.toString("utf8").trim();
-    if (!raw) return {};
+async function parseJsonBody(c: Context): Promise<Record<string, unknown>> {
+  try {
+    const raw = await c.req.text();
+    if (!raw.trim()) return {};
     return JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return {};
   }
-  if (req.body && typeof req.body === "object") {
-    return req.body as Record<string, unknown>;
-  }
-  return {};
 }
 
-function setAuthCookie(res: Response, token: string, expiresAt: Date): void {
+function setAuthCookie(c: Context, token: string, expiresAt: Date): void {
   const isProd = process.env.NODE_ENV === "production";
-  res.cookie(AUTH_COOKIE_NAME, token, {
+  setCookie(c, AUTH_COOKIE_NAME, token, {
     httpOnly: true,
-    sameSite: "lax",
+    sameSite: "Lax",
     secure: isProd,
     expires: expiresAt,
     path: "/",
   });
 }
 
-function clearAuthCookie(res: Response): void {
-  res.clearCookie(AUTH_COOKIE_NAME, { path: "/" });
+function clearAuthCookie(c: Context): void {
+  deleteCookie(c, AUTH_COOKIE_NAME, { path: "/" });
 }
 
 async function createSessionForUser(
-  req: Request,
+  c: Context,
   user: { id: string; email: string }
 ): Promise<{ token: string; expiresAt: Date; sessionId: string }> {
   const ttlSeconds = 60 * 60 * 24 * 7;
   const expiresAt = new Date(Date.now() + ttlSeconds * 1000);
-  const userAgent =
-    typeof req.headers["user-agent"] === "string"
-      ? req.headers["user-agent"].slice(0, 500)
-      : null;
-  const ip = req.ip ?? null;
+  const ua = c.req.header("user-agent");
+  const userAgent = ua ? ua.slice(0, 500) : null;
+  const ip =
+    c.req.header("cf-connecting-ip") ||
+    c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ||
+    null;
 
   const { rows } = await getPool().query<{ id: string }>(
     `INSERT INTO auth.sessions (user_id, user_agent, ip_address, expires_at)
@@ -61,12 +61,12 @@ async function createSessionForUser(
   return { token, expiresAt, sessionId };
 }
 
-export function createAuthRouter(): Router {
-  const router = Router();
+export function createAuthRouter(): Hono {
+  const router = new Hono();
 
-  router.post("/signup", async (req: Request, res: Response) => {
+  router.post("/signup", async (c) => {
     try {
-      const body = parseJsonBody(req);
+      const body = await parseJsonBody(c);
       const email =
         typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
       const password = typeof body.password === "string" ? body.password : "";
@@ -74,14 +74,10 @@ export function createAuthRouter(): Router {
         typeof body.full_name === "string" ? body.full_name.trim() : "";
 
       if (!email || !email.includes("@")) {
-        res.status(400).json({ error: "Valid email is required" });
-        return;
+        return c.json({ error: "Valid email is required" }, 400);
       }
       if (password.length < 6) {
-        res
-          .status(400)
-          .json({ error: "Password must be at least 6 characters" });
-        return;
+        return c.json({ error: "Password must be at least 6 characters" }, 400);
       }
 
       const pool = getPool();
@@ -90,8 +86,7 @@ export function createAuthRouter(): Router {
         [email]
       );
       if (existing.rows.length > 0) {
-        res.status(409).json({ error: "User already registered" });
-        return;
+        return c.json({ error: "User already registered" }, 409);
       }
 
       const passwordHash = hashPassword(password);
@@ -109,34 +104,36 @@ export function createAuthRouter(): Router {
       );
 
       const userRow = inserted.rows[0];
-      const session = await createSessionForUser(req, userRow);
-      setAuthCookie(res, session.token, session.expiresAt);
+      const session = await createSessionForUser(c, userRow);
+      setAuthCookie(c, session.token, session.expiresAt);
 
-      res.status(201).json({
-        user: {
-          id: userRow.id,
-          email: userRow.email,
-          user_metadata: userRow.raw_user_meta_data,
+      return c.json(
+        {
+          user: {
+            id: userRow.id,
+            email: userRow.email,
+            user_metadata: userRow.raw_user_meta_data,
+          },
+          access_token: session.token,
+          expires_at: session.expiresAt.toISOString(),
         },
-        access_token: session.token,
-        expires_at: session.expiresAt.toISOString(),
-      });
+        201
+      );
     } catch (err) {
       console.error("[auth/signup] error:", err);
-      res.status(500).json({ error: "Signup failed" });
+      return c.json({ error: "Signup failed" }, 500);
     }
   });
 
-  router.post("/login", async (req: Request, res: Response) => {
+  router.post("/login", async (c) => {
     try {
-      const body = parseJsonBody(req);
+      const body = await parseJsonBody(c);
       const email =
         typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
       const password = typeof body.password === "string" ? body.password : "";
 
       if (!email || !password) {
-        res.status(400).json({ error: "Email and password are required" });
-        return;
+        return c.json({ error: "Email and password are required" }, 400);
       }
 
       const { rows } = await getPool().query<{
@@ -154,14 +151,13 @@ export function createAuthRouter(): Router {
 
       const userRow = rows[0];
       if (!userRow || !verifyPassword(password, userRow.encrypted_password)) {
-        res.status(401).json({ error: "Invalid login credentials" });
-        return;
+        return c.json({ error: "Invalid login credentials" }, 401);
       }
 
-      const session = await createSessionForUser(req, userRow);
-      setAuthCookie(res, session.token, session.expiresAt);
+      const session = await createSessionForUser(c, userRow);
+      setAuthCookie(c, session.token, session.expiresAt);
 
-      res.json({
+      return c.json({
         user: {
           id: userRow.id,
           email: userRow.email,
@@ -172,23 +168,19 @@ export function createAuthRouter(): Router {
       });
     } catch (err) {
       console.error("[auth/login] error:", err);
-      res.status(500).json({ error: "Login failed" });
+      return c.json({ error: "Login failed" }, 500);
     }
   });
 
-  router.post("/logout", async (req: Request, res: Response) => {
+  router.post("/logout", async (c) => {
     try {
       let scope = "local";
-      try {
-        const body = parseJsonBody(req);
-        if (typeof body.scope === "string") scope = body.scope;
-      } catch {
-        // empty body is valid
-      }
+      const body = await parseJsonBody(c);
+      if (typeof body.scope === "string") scope = body.scope;
 
       const token = extractRequestToken(
-        req.headers.authorization,
-        req.headers.cookie
+        c.req.header("authorization"),
+        c.req.header("cookie")
       );
       const auth = await authenticateToken(token);
 
@@ -199,7 +191,7 @@ export function createAuthRouter(): Router {
             `UPDATE auth.sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`,
             [auth.user.id]
           );
-          clearAuthCookie(res);
+          clearAuthCookie(c);
         } else if (scope === "others") {
           await pool.query(
             `UPDATE auth.sessions SET revoked_at = NOW() WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL`,
@@ -210,29 +202,28 @@ export function createAuthRouter(): Router {
             `UPDATE auth.sessions SET revoked_at = NOW() WHERE id = $1 AND user_id = $2`,
             [auth.payload.sid, auth.user.id]
           );
-          clearAuthCookie(res);
+          clearAuthCookie(c);
         }
       } else {
-        clearAuthCookie(res);
+        clearAuthCookie(c);
       }
 
-      res.json({ ok: true });
+      return c.json({ ok: true });
     } catch (err) {
       console.error("[auth/logout] error:", err);
-      res.status(500).json({ error: "Logout failed" });
+      return c.json({ error: "Logout failed" }, 500);
     }
   });
 
-  router.get("/me", async (req: Request, res: Response) => {
+  router.get("/me", async (c) => {
     try {
       const token = extractRequestToken(
-        req.headers.authorization,
-        req.headers.cookie
+        c.req.header("authorization"),
+        c.req.header("cookie")
       );
       const auth = await authenticateToken(token);
       if (!auth) {
-        res.status(401).json({ error: "Unauthorized" });
-        return;
+        return c.json({ error: "Unauthorized" }, 401);
       }
 
       const pool = getPool();
@@ -254,36 +245,32 @@ export function createAuthRouter(): Router {
         account = acctRes.rows[0] ?? null;
       }
 
-      res.json({
+      return c.json({
         user: auth.user,
         profile,
         account,
       });
     } catch (err) {
       console.error("[auth/me] error:", err);
-      res.status(500).json({ error: "Failed to load session" });
+      return c.json({ error: "Failed to load session" }, 500);
     }
   });
 
-  router.patch("/password", async (req: Request, res: Response) => {
+  router.patch("/password", async (c) => {
     try {
       const token = extractRequestToken(
-        req.headers.authorization,
-        req.headers.cookie
+        c.req.header("authorization"),
+        c.req.header("cookie")
       );
       const auth = await authenticateToken(token);
       if (!auth) {
-        res.status(401).json({ error: "Unauthorized" });
-        return;
+        return c.json({ error: "Unauthorized" }, 401);
       }
 
-      const body = parseJsonBody(req);
+      const body = await parseJsonBody(c);
       const password = typeof body.password === "string" ? body.password : "";
       if (password.length < 6) {
-        res
-          .status(400)
-          .json({ error: "Password must be at least 6 characters" });
-        return;
+        return c.json({ error: "Password must be at least 6 characters" }, 400);
       }
 
       const nextHash = hashPassword(password);
@@ -292,31 +279,29 @@ export function createAuthRouter(): Router {
         [nextHash, auth.user.id]
       );
 
-      res.json({ ok: true });
+      return c.json({ ok: true });
     } catch (err) {
       console.error("[auth/password] error:", err);
-      res.status(500).json({ error: "Failed to update password" });
+      return c.json({ error: "Failed to update password" }, 500);
     }
   });
 
-  router.patch("/email", async (req: Request, res: Response) => {
+  router.patch("/email", async (c) => {
     try {
       const token = extractRequestToken(
-        req.headers.authorization,
-        req.headers.cookie
+        c.req.header("authorization"),
+        c.req.header("cookie")
       );
       const auth = await authenticateToken(token);
       if (!auth) {
-        res.status(401).json({ error: "Unauthorized" });
-        return;
+        return c.json({ error: "Unauthorized" }, 401);
       }
 
-      const body = parseJsonBody(req);
+      const body = await parseJsonBody(c);
       const email =
         typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
       if (!email || !email.includes("@")) {
-        res.status(400).json({ error: "Valid email is required" });
-        return;
+        return c.json({ error: "Valid email is required" }, 400);
       }
 
       const pool = getPool();
@@ -325,8 +310,7 @@ export function createAuthRouter(): Router {
         [email, auth.user.id]
       );
       if (conflict.rows.length > 0) {
-        res.status(409).json({ error: "Email is already in use" });
-        return;
+        return c.json({ error: "Email is already in use" }, 409);
       }
 
       await pool.query(
@@ -338,21 +322,20 @@ export function createAuthRouter(): Router {
         [email, auth.user.id]
       );
 
-      res.json({ ok: true, email });
+      return c.json({ ok: true, email });
     } catch (err) {
       console.error("[auth/email] error:", err);
-      res.status(500).json({ error: "Failed to update email" });
+      return c.json({ error: "Failed to update email" }, 500);
     }
   });
 
-  router.post("/forgot-password", async (req: Request, res: Response) => {
+  router.post("/forgot-password", async (c) => {
     try {
-      const body = parseJsonBody(req);
+      const body = await parseJsonBody(c);
       const email =
         typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
       if (!email) {
-        res.status(400).json({ error: "Email is required" });
-        return;
+        return c.json({ error: "Email is required" }, 400);
       }
 
       const pool = getPool();
@@ -379,22 +362,24 @@ export function createAuthRouter(): Router {
         );
       }
 
-      res.json({ ok: true });
+      return c.json({ ok: true });
     } catch (err) {
       console.error("[auth/forgot-password] error:", err);
-      res.status(500).json({ error: "Failed to process password reset" });
+      return c.json({ error: "Failed to process password reset" }, 500);
     }
   });
 
-  router.post("/reset-password", async (req: Request, res: Response) => {
+  router.post("/reset-password", async (c) => {
     try {
-      const body = parseJsonBody(req);
+      const body = await parseJsonBody(c);
       const rawToken = typeof body.token === "string" ? body.token.trim() : "";
       const password = typeof body.password === "string" ? body.password : "";
 
       if (!rawToken || password.length < 6) {
-        res.status(400).json({ error: "Valid reset token and password are required" });
-        return;
+        return c.json(
+          { error: "Valid reset token and password are required" },
+          400
+        );
       }
 
       const tokenHash = createHash("sha256").update(rawToken).digest("hex");
@@ -416,8 +401,7 @@ export function createAuthRouter(): Router {
 
       const row = rows[0];
       if (!row) {
-        res.status(400).json({ error: "Invalid or expired reset token" });
-        return;
+        return c.json({ error: "Invalid or expired reset token" }, 400);
       }
 
       const nextHash = hashPassword(password);
@@ -430,29 +414,28 @@ export function createAuthRouter(): Router {
         [row.id]
       );
 
-      const session = await createSessionForUser(req, {
+      const session = await createSessionForUser(c, {
         id: row.user_id,
         email: row.email,
       });
-      setAuthCookie(res, session.token, session.expiresAt);
+      setAuthCookie(c, session.token, session.expiresAt);
 
-      res.json({ ok: true, access_token: session.token });
+      return c.json({ ok: true, access_token: session.token });
     } catch (err) {
       console.error("[auth/reset-password] error:", err);
-      res.status(500).json({ error: "Failed to reset password" });
+      return c.json({ error: "Failed to reset password" }, 500);
     }
   });
 
-  router.get("/sessions", async (req: Request, res: Response) => {
+  router.get("/sessions", async (c) => {
     try {
       const token = extractRequestToken(
-        req.headers.authorization,
-        req.headers.cookie
+        c.req.header("authorization"),
+        c.req.header("cookie")
       );
       const auth = await authenticateToken(token);
       if (!auth) {
-        res.status(401).json({ error: "Unauthorized" });
-        return;
+        return c.json({ error: "Unauthorized" }, 401);
       }
 
       const { rows } = await getPool().query(
@@ -463,13 +446,13 @@ export function createAuthRouter(): Router {
         [auth.user.id]
       );
 
-      res.json({
+      return c.json({
         currentSessionId: auth.payload.sid,
         sessions: rows,
       });
     } catch (err) {
       console.error("[auth/sessions] error:", err);
-      res.status(500).json({ error: "Failed to fetch sessions" });
+      return c.json({ error: "Failed to fetch sessions" }, 500);
     }
   });
 

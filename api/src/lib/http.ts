@@ -1,4 +1,5 @@
-import type { NextFunction, Request as ExpressRequest, Response as ExpressResponse } from "express";
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { Context } from "hono";
 import { requestContextStorage, type CookieToSet } from "./request-context";
 
 export type NextRequest = Request;
@@ -25,20 +26,32 @@ export class NextResponse extends Response {
   }
 }
 
+type ExecutionCtxLike = {
+  waitUntil?: (promise: Promise<unknown>) => void;
+};
+
+const executionCtxStorage = new AsyncLocalStorage<ExecutionCtxLike | undefined>();
+
 /**
- * Replacement for Next.js `after()`. In a persistent Express server,
- * background work continues after the HTTP response is sent; we schedule it
- * on the next event-loop tick and trap errors so unhandled rejections never
- * crash the process.
+ * Replacement for Next.js `after()`.
+ * In Cloudflare Workers, uses `executionCtx.waitUntil(...)` so background work
+ * completes after the HTTP response is sent; in Node.js, schedules on the microtask queue.
  */
 export function after(task: () => unknown | Promise<unknown>): void {
-  setImmediate(() => {
-    Promise.resolve()
-      .then(() => task())
-      .catch((err) => {
-        console.error("[after] background task failed:", err);
-      });
-  });
+  const execCtx = executionCtxStorage.getStore();
+  const promise = Promise.resolve()
+    .then(() => task())
+    .catch((err) => {
+      console.error("[after] background task failed:", err);
+    });
+
+  if (execCtx && typeof execCtx.waitUntil === "function") {
+    try {
+      execCtx.waitUntil(promise);
+    } catch {
+      // Outside a Worker ExecutionContext (e.g., unit tests)
+    }
+  }
 }
 
 export type RouteContext<P extends Record<string, string> = Record<string, string>> = {
@@ -64,107 +77,50 @@ function serializeCookie(c: CookieToSet): string {
       opts.sameSite === true
         ? "Strict"
         : String(opts.sameSite).charAt(0).toUpperCase() +
-          String(opts.sameSite).slice(1);
+        String(opts.sameSite).slice(1);
     parts.push(`SameSite=${ss}`);
   }
   return parts.join("; ");
 }
 
-function buildWebRequest(req: ExpressRequest): Request {
-  const proto =
-    (req.headers["x-forwarded-proto"] as string | undefined)?.split(",")[0]?.trim() ||
-    req.protocol ||
-    "http";
-  const host =
-    (req.headers["x-forwarded-host"] as string | undefined)?.split(",")[0]?.trim() ||
-    req.get("host") ||
-    "localhost";
-  const url = `${proto}://${host}${req.originalUrl}`;
-
-  const headers = new Headers();
-  for (const [key, value] of Object.entries(req.headers)) {
-    if (value === undefined) continue;
-    if (Array.isArray(value)) {
-      for (const v of value) headers.append(key, v);
-    } else {
-      headers.set(key, value);
-    }
-  }
-
-  const method = req.method.toUpperCase();
-  const hasBody = method !== "GET" && method !== "HEAD";
-  let body: BodyInit | undefined;
-  if (hasBody && req.body !== undefined && req.body !== null) {
-    if (Buffer.isBuffer(req.body)) {
-      if (req.body.length > 0) {
-        body = new Uint8Array(req.body);
-      }
-    } else if (typeof req.body === "string") {
-      body = req.body;
-    } else {
-      body = JSON.stringify(req.body);
-    }
-  }
-
-  return new Request(url, {
-    method,
-    headers,
-    body,
-  });
-}
-
 export function adaptRoute<P extends Record<string, string> = Record<string, string>>(
   handler: WebRouteHandler<P>
 ) {
-  return async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+  return async (c: Context): Promise<Response> => {
     const store = {
-      authorization:
-        typeof req.headers.authorization === "string"
-          ? req.headers.authorization
-          : null,
-      cookieHeader:
-        typeof req.headers.cookie === "string" ? req.headers.cookie : null,
+      authorization: c.req.header("authorization") ?? null,
+      cookieHeader: c.req.header("cookie") ?? null,
       setCookies: [] as CookieToSet[],
     };
 
+    const paramsPromise = Promise.resolve(c.req.param() as P);
+
+    let execCtx: ExecutionCtxLike | undefined;
     try {
-      const webRequest = buildWebRequest(req);
-      const paramsPromise = Promise.resolve(req.params as P);
-
-      const webResponse = await requestContextStorage.run(store, () =>
-        handler(webRequest, { params: paramsPromise })
-      );
-
-      res.status(webResponse.status);
-
-      const getSetCookie = (
-        webResponse.headers as Headers & { getSetCookie?: () => string[] }
-      ).getSetCookie;
-      const setCookies =
-        typeof getSetCookie === "function" ? getSetCookie.call(webResponse.headers) : [];
-
-      webResponse.headers.forEach((value, key) => {
-        if (key.toLowerCase() === "set-cookie") return;
-        res.setHeader(key, value);
-      });
-
-      const mergedSetCookies = [
-        ...setCookies,
-        ...store.setCookies.map(serializeCookie),
-      ];
-      if (mergedSetCookies.length > 0) {
-        res.setHeader("Set-Cookie", mergedSetCookies);
-      }
-
-      if (webResponse.status === 204 || webResponse.status === 304 || !webResponse.body) {
-        res.end();
-        return;
-      }
-
-      const buf = Buffer.from(await webResponse.arrayBuffer());
-      res.send(buf);
-    } catch (err) {
-      next(err);
+      execCtx = c.executionCtx;
+    } catch {
+      execCtx = undefined;
     }
+
+    const webResponse = await executionCtxStorage.run(execCtx, () =>
+      requestContextStorage.run(store, () =>
+        handler(c.req.raw, { params: paramsPromise })
+      )
+    );
+
+    if (store.setCookies.length === 0) {
+      return webResponse;
+    }
+
+    const headers = new Headers(webResponse.headers);
+    for (const cookie of store.setCookies) {
+      headers.append("Set-Cookie", serializeCookie(cookie));
+    }
+
+    return new Response(webResponse.body, {
+      status: webResponse.status,
+      statusText: webResponse.statusText,
+      headers,
+    });
   };
 }

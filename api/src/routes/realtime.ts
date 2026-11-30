@@ -1,22 +1,21 @@
-import { Router, type Request, type Response } from "express";
+import { Hono } from "hono";
+import { streamSSE } from "hono/streaming";
 import { authenticateToken, extractRequestToken } from "@/auth/request-auth";
 import { getPool } from "@/db/pool";
 import { subscribeAccountEvents } from "@/realtime/hub";
 
-export function createRealtimeRouter(): Router {
-  const router = Router();
+export function createRealtimeRouter(): Hono {
+  const router = new Hono();
 
-  router.get("/events", async (req: Request, res: Response) => {
-    const queryToken =
-      typeof req.query.token === "string" ? req.query.token : null;
+  router.get("/events", async (c) => {
+    const queryToken = c.req.query("token") ?? null;
     const token =
-      extractRequestToken(req.headers.authorization, req.headers.cookie) ||
+      extractRequestToken(c.req.header("authorization"), c.req.header("cookie")) ||
       queryToken;
 
     const auth = await authenticateToken(token);
     if (!auth) {
-      res.status(401).json({ error: "Unauthorized" });
-      return;
+      return c.json({ error: "Unauthorized" }, 401);
     }
 
     const { rows } = await getPool().query<{ account_id: string }>(
@@ -25,22 +24,31 @@ export function createRealtimeRouter(): Router {
     );
     const accountId = rows[0]?.account_id;
     if (!accountId) {
-      res.status(403).json({ error: "Account not linked" });
-      return;
+      return c.json({ error: "Account not linked" }, 403);
     }
 
-    res.status(200);
-    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-    res.setHeader("X-Accel-Buffering", "no");
-    res.flushHeaders?.();
-    res.write("event: ready\ndata: {\"ok\":true}\n\n");
+    c.header("Cache-Control", "no-cache, no-transform");
+    c.header("X-Accel-Buffering", "no");
 
-    const unsubscribe = subscribeAccountEvents(accountId, res, auth.user.id);
-    res.on("close", () => {
-      unsubscribe();
-      res.end();
+    return streamSSE(c, async (stream) => {
+      await stream.write("event: ready\ndata: {\"ok\":true}\n\n");
+
+      const unsubscribe = subscribeAccountEvents(
+        accountId,
+        {
+          write: (chunk: string) => {
+            void stream.write(chunk).catch(() => {});
+          },
+        },
+        auth.user.id
+      );
+
+      await new Promise<void>((resolve) => {
+        stream.onAbort(() => {
+          unsubscribe();
+          resolve();
+        });
+      });
     });
   });
 
