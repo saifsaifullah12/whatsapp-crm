@@ -1,4 +1,3 @@
-"use client";
 
 /**
  * Validation panel — surfaces every error and warning from

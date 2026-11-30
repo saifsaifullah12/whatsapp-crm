@@ -1,4 +1,3 @@
-"use client";
 
 import { useBrowserNotifications } from "@/hooks/use-browser-notifications";
 

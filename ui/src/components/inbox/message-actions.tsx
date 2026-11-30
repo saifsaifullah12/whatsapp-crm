@@ -1,4 +1,3 @@
-"use client";
 
 import { useRef, useState, type ReactNode } from "react";
 import { CornerUpLeft, Copy, SmilePlus } from "lucide-react";

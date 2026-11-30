@@ -1,4 +1,3 @@
-"use client";
 
 // ============================================================
 // /reset-password — the form the password-reset email leads to.

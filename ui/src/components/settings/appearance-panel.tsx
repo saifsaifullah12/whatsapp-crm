@@ -1,4 +1,3 @@
-"use client";
 
 import { Check, Moon, Palette, SunMoon, Sun } from "lucide-react";
 

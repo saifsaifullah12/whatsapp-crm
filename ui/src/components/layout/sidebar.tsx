@@ -1,4 +1,3 @@
-"use client";
 
 import Link from '@/lib/router';
 import { usePathname } from '@/lib/router';

@@ -1,4 +1,3 @@
-"use client";
 
 import type { Deal, PipelineStage } from "@/types";
 import { Calendar, Check, X } from "lucide-react";

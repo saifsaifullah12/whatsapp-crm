@@ -1,4 +1,3 @@
-"use client";
 
 /**
  * Editor toolbar — flow name / description, status chip, dirty

@@ -35,6 +35,15 @@ const AgentsPage = lazy(() => import("@/pages/dashboard/agents"));
 const NotificationsPage = lazy(() => import("@/pages/dashboard/notifications"));
 const SettingsPage = lazy(() => import("@/pages/dashboard/settings"));
 
+/** Full-screen centered spinner — used while auth state is being resolved. */
+function AuthLoader() {
+  return (
+    <div className="flex min-h-screen w-full items-center justify-center bg-background">
+      <div className="h-8 w-8 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+    </div>
+  );
+}
+
 function PageLoader() {
   return (
     <div className="flex min-h-[40vh] w-full items-center justify-center">
@@ -71,7 +80,8 @@ function GuestOnlyRoute({
     };
   }, []);
 
-  if (!checked) return null;
+  // Show a full-screen spinner instead of blank white during the auth check
+  if (!checked) return <AuthLoader />;
 
   if (signedIn) {
     const inviteToken = forwardInvite ? searchParams.get("invite") : null;
@@ -94,7 +104,30 @@ function JoinLayout() {
   );
 }
 
+/**
+ * Auth-gated layout for all dashboard routes.
+ * Checks the JWT cookie via fetchAuthSnapshot before rendering — shows a
+ * spinner while checking and redirects to /login if not authenticated.
+ */
 function DashboardLayout() {
+  const [checked, setChecked] = useState(false);
+  const [signedIn, setSignedIn] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    fetchAuthSnapshot().then(({ user }) => {
+      if (!active) return;
+      setSignedIn(Boolean(user));
+      setChecked(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (!checked) return <AuthLoader />;
+  if (!signedIn) return <Navigate to="/login" replace />;
+
   return (
     <DashboardShell>
       <Suspense fallback={<PageLoader />}>

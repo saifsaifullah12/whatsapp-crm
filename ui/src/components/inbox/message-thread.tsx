@@ -1,4 +1,3 @@
-"use client";
 
 import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from "react";
 import { createClient } from '@/lib/api-client';

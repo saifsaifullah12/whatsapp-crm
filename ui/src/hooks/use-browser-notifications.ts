@@ -1,4 +1,3 @@
-"use client";
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useRouter } from '@/lib/router';
