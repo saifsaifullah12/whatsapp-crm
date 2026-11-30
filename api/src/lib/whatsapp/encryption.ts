@@ -26,7 +26,15 @@ import crypto from 'crypto'
  *   `src/app/api/whatsapp/send/route.ts`.
  */
 
-const ENCRYPTION_KEY = process.env.ENCRYPTION_KEY!
+function getEncryptionKey(): Buffer {
+  const key = process.env.ENCRYPTION_KEY
+  if (!key || !/^[0-9a-fA-F]{64}$/.test(key)) {
+    throw new Error(
+      'ENCRYPTION_KEY must be a 64-character hex string in environment variables',
+    )
+  }
+  return Buffer.from(key, 'hex')
+}
 // 12 bytes is the NIST-recommended IV length for GCM — keeps the
 // counter block well below 2^32 and matches the default web-crypto
 // behaviour, so any future port is straightforward.
@@ -38,7 +46,7 @@ export function encrypt(text: string): string {
   const iv = crypto.randomBytes(GCM_IV_LENGTH)
   const cipher = crypto.createCipheriv(
     'aes-256-gcm',
-    Buffer.from(ENCRYPTION_KEY, 'hex'),
+    getEncryptionKey(),
     iv,
   )
   let encrypted = cipher.update(text, 'utf8', 'hex')
@@ -67,7 +75,7 @@ export function decrypt(encryptedText: string): string {
     }
     const decipher = crypto.createDecipheriv(
       'aes-256-gcm',
-      Buffer.from(ENCRYPTION_KEY, 'hex'),
+      getEncryptionKey(),
       iv,
     )
     decipher.setAuthTag(authTag)
@@ -87,7 +95,7 @@ export function decrypt(encryptedText: string): string {
     }
     const decipher = crypto.createDecipheriv(
       'aes-256-cbc',
-      Buffer.from(ENCRYPTION_KEY, 'hex'),
+      getEncryptionKey(),
       iv,
     )
     let decrypted = decipher.update(ctHex, 'hex', 'utf8')
@@ -96,8 +104,7 @@ export function decrypt(encryptedText: string): string {
   }
 
   throw new Error(
-    `Encrypted token has unrecognised format (expected 1 or 2 colons, got ${
-      parts.length - 1
+    `Encrypted token has unrecognised format (expected 1 or 2 colons, got ${parts.length - 1
     })`,
   )
 }

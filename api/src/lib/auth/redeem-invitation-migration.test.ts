@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-const migrationsDir = join(process.cwd(), "..", "supabase", "migrations");
+const migrationsDir = join(process.cwd(), "src", "db", "migrations");
 
 const migrations = readdirSync(migrationsDir)
   .filter((name) => name.endsWith(".sql"))
