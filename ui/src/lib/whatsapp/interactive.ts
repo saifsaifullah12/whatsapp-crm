@@ -68,9 +68,26 @@ export interface InteractiveListPayload {
   sections: InteractiveListSection[]
 }
 
+export interface InteractiveCarouselCard {
+  media_type: 'image' | 'video'
+  media_url: string
+  body?: string
+  button_label: string
+  button_url: string
+}
+
+export interface InteractiveCarouselPayload {
+  kind: 'carousel'
+  /** Body text shown above the carousel (≤ 1024 chars). */
+  body: string
+  /** 2–10 media cards. */
+  cards: InteractiveCarouselCard[]
+}
+
 export type InteractiveMessagePayload =
   | InteractiveButtonsPayload
   | InteractiveListPayload
+  | InteractiveCarouselPayload
 
 export type InteractiveValidation =
   | { ok: true }
@@ -125,8 +142,10 @@ export function validateInteractivePayload(
       `Body text exceeds the ${INTERACTIVE_LIMITS.bodyMaxLength}-character limit.`,
     )
   }
-  const hf = validateHeaderFooter(p.header, p.footer)
-  if (!hf.ok) return hf
+  if (p.kind === 'buttons' || p.kind === 'list') {
+    const hf = validateHeaderFooter(p.header, p.footer)
+    if (!hf.ok) return hf
+  }
 
   if (p.kind === 'buttons') {
     const buttons = (p as InteractiveButtonsPayload).buttons
@@ -223,7 +242,32 @@ export function validateInteractivePayload(
     return ok()
   }
 
-  return fail('Interactive message must be reply buttons or a list.')
+  if (p.kind === 'carousel') {
+    if (!Array.isArray(p.cards) || p.cards.length < 2 || p.cards.length > 10) {
+      return fail('Carousel must have between 2 and 10 cards.')
+    }
+    for (let i = 0; i < p.cards.length; i++) {
+      const card = p.cards[i]
+      if (!card.media_url?.trim()) {
+        return fail(`Card ${i + 1} needs a media URL.`)
+      }
+      if (!card.button_label?.trim()) {
+        return fail(`Card ${i + 1} needs a button label.`)
+      }
+      if (card.button_label.length > 20) {
+        return fail(`Card ${i + 1} button label exceeds 20 characters.`)
+      }
+      if (!card.button_url?.trim()) {
+        return fail(`Card ${i + 1} needs a button URL.`)
+      }
+      if (card.body && card.body.length > 160) {
+        return fail(`Card ${i + 1} body exceeds 160 characters.`)
+      }
+    }
+    return ok()
+  }
+
+  return fail('Interactive message must be reply buttons, a list, or a carousel.')
 }
 
 /**
@@ -235,5 +279,7 @@ export function interactivePayloadPreviewText(
 ): string {
   const body = payload.body?.trim()
   if (body) return body
-  return payload.kind === 'buttons' ? '[buttons]' : '[list]'
+  if (payload.kind === 'buttons') return '[buttons]'
+  if (payload.kind === 'carousel') return '[carousel]'
+  return '[list]'
 }

@@ -421,9 +421,9 @@ function SendListForm({
       sections: sections.map((s, i) =>
         i === sIdx
           ? {
-              ...s,
-              rows: s.rows.map((r, j) => (j === rIdx ? { ...r, ...patch } : r)),
-            }
+            ...s,
+            rows: s.rows.map((r, j) => (j === rIdx ? { ...r, ...patch } : r)),
+          }
           : s,
       ),
     });
@@ -433,16 +433,16 @@ function SendListForm({
       sections: sections.map((s, i) =>
         i === sIdx
           ? {
-              ...s,
-              rows: [
-                ...s.rows,
-                {
-                  reply_id: `row_${totalRows + 1}`,
-                  title: t("optionN", { n: totalRows + 1 }),
-                  next_node_key: "",
-                },
-              ],
-            }
+            ...s,
+            rows: [
+              ...s.rows,
+              {
+                reply_id: `row_${totalRows + 1}`,
+                title: t("optionN", { n: totalRows + 1 }),
+                next_node_key: "",
+              },
+            ],
+          }
           : s,
       ),
     });
@@ -868,11 +868,22 @@ function useUserTags(): UserTag[] {
 // send_media
 // ============================================================
 
+interface SendMediaItemCfg {
+  media_type: "image" | "video" | "document";
+  media_url: string;
+  caption?: string;
+  filename?: string;
+}
+
 interface SendMediaCfg {
   media_type?: "image" | "video" | "document";
   media_url?: string;
   caption?: string;
   filename?: string;
+  items?: SendMediaItemCfg[];
+  send_mode?: "normal" | "carousel";
+  carousel_button_label?: string;
+  carousel_button_url?: string;
   next_node_key?: string;
 }
 
@@ -907,30 +918,74 @@ function SendMediaForm({
 
   const mediaType = cfg.media_type ?? "image";
   const isDocument = mediaType === "document";
-  const displayName =
-    cfg.filename ||
-    (cfg.media_url ? cfg.media_url.split("/").pop() ?? "" : "");
 
-  const handleFile = useCallback(
-    async (file: File) => {
-      if (file.size > MEDIA_MAX_BYTES) {
-        toast.error(
-          t("fileTooLarge", { size: (file.size / 1024 / 1024).toFixed(1) }),
-        );
+  const items: SendMediaItemCfg[] =
+    Array.isArray(cfg.items) && cfg.items.length > 0
+      ? cfg.items.filter((it) => Boolean(it.media_url))
+      : cfg.media_url
+        ? [
+          {
+            media_type: mediaType,
+            media_url: cfg.media_url,
+            caption: cfg.caption ?? "",
+            filename: cfg.filename ?? "",
+          },
+        ]
+        : [];
+
+  const syncFiles = useCallback(
+    (nextItems: SendMediaItemCfg[], nextType = mediaType, nextCaption = cfg.caption ?? "") => {
+      const first = nextItems[0];
+      onUpdateConfig({
+        media_type: nextType,
+        caption: nextCaption,
+        media_url: first?.media_url ?? "",
+        filename: first?.filename ?? "",
+        items: nextItems,
+      });
+    },
+    [cfg.caption, mediaType, onUpdateConfig],
+  );
+
+  const handleFiles = useCallback(
+    async (fileList: FileList) => {
+      const selected = Array.from(fileList);
+      if (selected.length === 0) return;
+
+      const maxFiles = 50;
+      const remaining = maxFiles - items.length;
+      if (remaining <= 0) {
+        toast.error(`Maximum ${maxFiles} files allowed.`);
         return;
       }
+
+      const toUpload = selected.slice(0, remaining);
+      if (selected.length > remaining) {
+        toast.error(`Only ${remaining} more file(s) can be added (max ${maxFiles}).`);
+      }
+
       setUploading(true);
       try {
-        // Account-scoped upload (path `account-<id>/...`) — see
-        // uploadAccountMedia + migration 020's flow-media RLS policy.
-        const { publicUrl } = await uploadAccountMedia(FLOW_MEDIA_BUCKET, file);
-        // Patch all fields in one call so the form doesn't re-render
-        // with a half-uploaded state.
-        onUpdateConfig({
-          media_url: publicUrl,
-          filename: file.name,
-        });
-        toast.success(t("fileUploaded"));
+        const uploaded: SendMediaItemCfg[] = [];
+        for (const file of toUpload) {
+          if (file.size > MEDIA_MAX_BYTES) {
+            toast.error(
+              t("fileTooLarge", { size: (file.size / 1024 / 1024).toFixed(1) }),
+            );
+            continue;
+          }
+          const { publicUrl } = await uploadAccountMedia(FLOW_MEDIA_BUCKET, file);
+          uploaded.push({
+            media_type: mediaType,
+            media_url: publicUrl,
+            caption: cfg.caption ?? "",
+            filename: file.name,
+          });
+        }
+        if (uploaded.length > 0) {
+          syncFiles([...items, ...uploaded]);
+          toast.success(t("fileUploaded"));
+        }
       } catch (err) {
         const msg = err instanceof Error ? err.message : t("uploadFailed");
         toast.error(msg);
@@ -938,28 +993,83 @@ function SendMediaForm({
         setUploading(false);
       }
     },
-    [onUpdateConfig, t],
+    [cfg.caption, items, mediaType, syncFiles, t],
   );
 
-  const handleClear = () => {
-    onUpdateConfig({ media_url: "", filename: "" });
+  const handleRemove = (index: number) => {
+    syncFiles(items.filter((_, i) => i !== index));
   };
+
+  const sendMode = cfg.send_mode ?? "normal";
 
   return (
     <>
+      <div>
+        <label className="mb-1 block text-xs text-muted-foreground">Send mode</label>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => onUpdateConfig({ send_mode: "normal" })}
+            className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+              sendMode === "normal"
+                ? "border-primary bg-primary/10 text-primary"
+                : "border-border bg-muted text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            Normal
+          </button>
+          <button
+            type="button"
+            onClick={() => onUpdateConfig({ send_mode: "carousel" })}
+            className={`rounded-md border px-3 py-1.5 text-xs font-medium transition-colors ${
+              sendMode === "carousel"
+                ? "border-primary bg-primary/10 text-primary"
+                : "border-border bg-muted text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            Carousel
+          </button>
+        </div>
+      </div>
+
+      {sendMode === "carousel" && (
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="mb-1 block text-xs text-muted-foreground">
+              Button label
+            </label>
+            <Input
+              value={cfg.carousel_button_label ?? ""}
+              maxLength={20}
+              onChange={(e) =>
+                onUpdateConfig({ carousel_button_label: e.target.value })
+              }
+              placeholder="View"
+              className="bg-muted text-xs"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs text-muted-foreground">
+              Button URL
+            </label>
+            <Input
+              value={cfg.carousel_button_url ?? ""}
+              onChange={(e) =>
+                onUpdateConfig({ carousel_button_url: e.target.value })
+              }
+              placeholder="https://example.com"
+              className="bg-muted text-xs"
+            />
+          </div>
+        </div>
+      )}
+
       <div>
         <label className="mb-1 block text-xs text-muted-foreground">{t("mediaTypeLabel")}</label>
         <Select
           value={mediaType}
           onValueChange={(v) => {
-            // Changing type clears the existing file — the bucket
-            // accepts different MIME sets per type and a previously
-            // uploaded PDF can't be sent as an image.
-            onUpdateConfig({
-              media_type: v as NonNullable<SendMediaCfg["media_type"]>,
-              media_url: "",
-              filename: "",
-            });
+            syncFiles([], v as NonNullable<SendMediaCfg["media_type"]>);
           }}
         >
           <SelectTrigger className="bg-muted">
@@ -976,30 +1086,45 @@ function SendMediaForm({
       </div>
 
       <div>
-        <label className="mb-1 block text-xs text-muted-foreground">{t("fileLabel")}</label>
-        {cfg.media_url ? (
-          <div className="flex items-center gap-2 rounded-md border border-border bg-muted px-3 py-2 text-xs">
-            <Paperclip className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
-            <a
-              href={cfg.media_url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="min-w-0 flex-1 truncate text-foreground hover:text-cyan-300"
-              title={displayName || cfg.media_url}
-            >
-              {displayName || cfg.media_url}
-            </a>
-            <button
-              type="button"
-              onClick={handleClear}
-              className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-              aria-label={t("removeFile")}
-              disabled={uploading}
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+        <label className="mb-1 block text-xs text-muted-foreground">
+          {t("fileLabel")} ({items.length}/50)
+        </label>
+        {items.length > 0 && (
+          <div className="mb-2 flex flex-col gap-1.5">
+            {items.map((item, index) => {
+              const name =
+                item.filename ||
+                (item.media_url ? item.media_url.split("/").pop() ?? "" : "");
+              return (
+                <div
+                  key={`${item.media_url}-${index}`}
+                  className="flex items-center gap-2 rounded-md border border-border bg-muted px-3 py-2 text-xs"
+                >
+                  <Paperclip className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                  <a
+                    href={item.media_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="min-w-0 flex-1 truncate text-foreground hover:text-cyan-300"
+                    title={name || item.media_url}
+                  >
+                    {name || item.media_url}
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => handleRemove(index)}
+                    className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    aria-label={t("removeFile")}
+                    disabled={uploading}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
-        ) : (
+        )}
+        {items.length < 50 && (
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
@@ -1022,12 +1147,13 @@ function SendMediaForm({
         <input
           ref={fileInputRef}
           type="file"
+          multiple
           accept={MEDIA_ACCEPT[mediaType]}
           className="hidden"
           onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) void handleFile(f);
-            // Reset so picking the same file twice still fires onChange.
+            if (e.target.files && e.target.files.length > 0) {
+              void handleFiles(e.target.files);
+            }
             e.target.value = "";
           }}
         />
@@ -1036,18 +1162,27 @@ function SendMediaForm({
       <TextRow
         label={t("captionLabel")}
         value={cfg.caption ?? ""}
-        onChange={(v) => onUpdateConfig({ caption: v })}
+        onChange={(v) => {
+          const updated = items.map((it) => ({ ...it, caption: v }));
+          syncFiles(updated, mediaType, v);
+        }}
         rows={2}
       />
 
-      {isDocument && (
+      {isDocument && items.length <= 1 && (
         <div>
           <label className="mb-1 block text-xs text-muted-foreground">
             {t("filenameLabel")}
           </label>
           <Input
             value={cfg.filename ?? ""}
-            onChange={(e) => onUpdateConfig({ filename: e.target.value })}
+            onChange={(e) => {
+              const nextName = e.target.value;
+              const updated = items.map((it, i) =>
+                i === 0 ? { ...it, filename: nextName } : it,
+              );
+              onUpdateConfig({ filename: nextName, items: updated });
+            }}
             placeholder={t("filenamePlaceholder")}
             className="bg-muted text-xs"
           />

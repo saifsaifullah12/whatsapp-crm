@@ -14,10 +14,11 @@ import type { TemplatePayload } from './template-validators';
 import type { TemplateButton } from '@/types';
 
 export interface MetaComponent {
-  type: 'HEADER' | 'BODY' | 'FOOTER' | 'BUTTONS';
+  type: 'HEADER' | 'BODY' | 'FOOTER' | 'BUTTONS' | 'CAROUSEL';
   format?: 'TEXT' | 'IMAGE' | 'VIDEO' | 'DOCUMENT';
   text?: string;
   buttons?: MetaButtonPayload[];
+  cards?: Array<{ components: MetaComponent[] }>;
   example?: {
     header_text?: string[];
     header_url?: string[];
@@ -145,6 +146,49 @@ export function buildMetaTemplatePayload(
   if (footer) components.push(footer);
   const buttons = buildButtonsComponent(payload);
   if (buttons) components.push(buttons);
+
+  if (payload.carousel_cards && payload.carousel_cards.length >= 2) {
+    components.push({
+      type: 'CAROUSEL',
+      cards: payload.carousel_cards.map((card) => {
+        const cardComponents: MetaComponent[] = [
+          {
+            type: 'HEADER',
+            format: card.header_format === 'video' ? 'VIDEO' : 'IMAGE',
+            ...(card.header_handle
+              ? { example: { header_handle: [card.header_handle] } }
+              : card.header_media_url
+                ? { example: { header_url: [card.header_media_url] } }
+                : {}),
+          },
+        ];
+        if (card.body_text?.trim()) {
+          cardComponents.push({ type: 'BODY', text: card.body_text.trim() });
+        }
+        if (card.buttons && card.buttons.length > 0) {
+          cardComponents.push({
+            type: 'BUTTONS',
+            buttons: card.buttons.map((b) => ({
+              type:
+                b.type === 'QUICK_REPLY'
+                  ? 'QUICK_REPLY'
+                  : b.type === 'URL'
+                    ? 'URL'
+                    : b.type === 'PHONE_NUMBER'
+                      ? 'PHONE_NUMBER'
+                      : 'COPY_CODE',
+              text: b.text,
+              ...(b.type === 'URL' && b.url ? { url: b.url } : {}),
+              ...(b.type === 'PHONE_NUMBER' && b.phone_number
+                ? { phone_number: b.phone_number }
+                : {}),
+            })),
+          });
+        }
+        return { components: cardComponents };
+      }),
+    });
+  }
 
   return {
     name: payload.name,

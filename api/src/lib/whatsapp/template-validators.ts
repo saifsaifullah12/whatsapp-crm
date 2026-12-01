@@ -37,6 +37,14 @@ export const TEMPLATE_LIMITS = {
   nameRegex: /^[a-z0-9_]{1,512}$/,
 } as const;
 
+export interface CarouselCardTemplate {
+  header_format: 'image' | 'video';
+  header_media_url?: string;
+  header_handle?: string;
+  body_text?: string;
+  buttons?: TemplateButton[];
+}
+
 export interface TemplatePayload {
   name: string;
   category: MessageTemplate['category'];
@@ -48,6 +56,7 @@ export interface TemplatePayload {
   body_text: string;
   footer_text?: string;
   buttons?: TemplateButton[];
+  carousel_cards?: CarouselCardTemplate[];
   sample_values?: TemplateSampleValues;
 }
 
@@ -368,6 +377,28 @@ export function validateTemplatePayload(payload: TemplatePayload): {
   validateFooter(payload.footer_text);
   const headerResult = validateHeader(payload);
   validateButtons(payload.buttons);
+  if (payload.carousel_cards && payload.carousel_cards.length > 0) {
+    if (payload.category !== 'Marketing') {
+      throw new Error('Carousel templates are only supported for Marketing category.');
+    }
+    if (payload.carousel_cards.length < 2 || payload.carousel_cards.length > 10) {
+      throw new Error('Carousel templates must have between 2 and 10 cards.');
+    }
+    payload.carousel_cards.forEach((card, idx) => {
+      if (card.header_format !== 'image' && card.header_format !== 'video') {
+        throw new Error(`Carousel card ${idx + 1} must use an image or video header.`);
+      }
+      if (!card.header_media_url?.trim() && !card.header_handle?.trim()) {
+        throw new Error(`Carousel card ${idx + 1} needs a media URL or handle.`);
+      }
+      if (card.body_text && card.body_text.length > 160) {
+        throw new Error(`Carousel card ${idx + 1} body exceeds 160 characters.`);
+      }
+      if (card.buttons && card.buttons.length > 2) {
+        throw new Error(`Carousel card ${idx + 1} allows at most 2 buttons.`);
+      }
+    });
+  }
   validateSampleValues(payload, bodyVars.length, headerResult.variableCount);
   return {
     bodyVarCount: bodyVars.length,

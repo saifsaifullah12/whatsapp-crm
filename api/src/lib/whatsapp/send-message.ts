@@ -26,6 +26,7 @@ import {
   sendTemplateMessage,
   sendMediaMessage,
   sendInteractiveButtons,
+  sendInteractiveCarousel,
   sendInteractiveList,
   type MediaKind,
 } from '@/lib/whatsapp/meta-api';
@@ -382,6 +383,23 @@ export async function sendMessageToConversation(
           headerText: p.header || undefined,
           footerText: p.footer || undefined,
           buttons: p.buttons,
+          contextMessageId,
+        });
+        return result.messageId;
+      }
+      if (p.kind === 'carousel') {
+        const result = await sendInteractiveCarousel({
+          phoneNumberId: config.phone_number_id,
+          accessToken,
+          to: phone,
+          bodyText: p.body,
+          cards: p.cards.map((c) => ({
+            mediaType: c.media_type,
+            mediaUrl: c.media_url,
+            body: c.body,
+            buttonLabel: c.button_label,
+            buttonUrl: c.button_url,
+          })),
           contextMessageId,
         });
         return result.messageId;

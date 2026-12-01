@@ -14,6 +14,7 @@ import {
   validateInteractivePayload,
   type InteractiveButtonsPayload,
   type InteractiveListPayload,
+  type InteractiveCarouselCard,
   type InteractiveMessagePayload,
 } from "@/lib/whatsapp/interactive";
 import { InteractivePreview } from "./interactive-preview";
@@ -79,9 +80,26 @@ export function InteractiveBuilder({
   const setField = (patch: Partial<InteractiveMessagePayload>) =>
     onChange({ ...value, ...patch } as InteractiveMessagePayload);
 
-  const switchKind = (kind: "buttons" | "list") => {
+function blankCarouselPayload(): InteractiveMessagePayload {
+  return {
+    kind: "carousel",
+    body: "",
+    cards: [
+      { media_type: "image", media_url: "", body: "", button_label: "", button_url: "" },
+      { media_type: "image", media_url: "", body: "", button_label: "", button_url: "" },
+    ],
+  };
+}
+
+  const switchKind = (kind: "buttons" | "list" | "carousel") => {
     if (kind === value.kind) return;
-    const shared = { body: value.body, header: value.header, footer: value.footer };
+    if (kind === "carousel") {
+      onChange({ ...blankCarouselPayload(), body: value.body });
+      return;
+    }
+    const header = value.kind === "carousel" ? undefined : value.header;
+    const footer = value.kind === "carousel" ? undefined : value.footer;
+    const shared = { body: value.body, header, footer };
     onChange(
       kind === "buttons"
         ? { ...blankButtonsPayload(), ...shared }
@@ -112,6 +130,11 @@ export function InteractiveBuilder({
               label={t("list")}
               onClick={() => switchKind("list")}
             />
+            <KindButton
+              active={value.kind === "carousel"}
+              label="Carousel"
+              onClick={() => switchKind("carousel")}
+            />
           </div>
 
           <Field label={t("body")} counter={`${value.body.length}/${INTERACTIVE_LIMITS.bodyMaxLength}`}>
@@ -124,35 +147,39 @@ export function InteractiveBuilder({
             />
           </Field>
 
-          <div className="grid grid-cols-2 gap-2">
-            <Field
-              label={t("header")}
-              counter={`${(value.header ?? "").length}/${INTERACTIVE_LIMITS.headerTextMaxLength}`}
-            >
-              <Input
-                value={value.header ?? ""}
-                maxLength={INTERACTIVE_LIMITS.headerTextMaxLength}
-                onChange={(e) => setField({ header: e.target.value })}
-                className="bg-muted text-foreground"
-              />
-            </Field>
-            <Field
-              label={t("footer")}
-              counter={`${(value.footer ?? "").length}/${INTERACTIVE_LIMITS.footerMaxLength}`}
-            >
-              <Input
-                value={value.footer ?? ""}
-                maxLength={INTERACTIVE_LIMITS.footerMaxLength}
-                onChange={(e) => setField({ footer: e.target.value })}
-                className="bg-muted text-foreground"
-              />
-            </Field>
-          </div>
+          {value.kind !== "carousel" && (
+            <div className="grid grid-cols-2 gap-2">
+              <Field
+                label={t("header")}
+                counter={`${(value.header ?? "").length}/${INTERACTIVE_LIMITS.headerTextMaxLength}`}
+              >
+                <Input
+                  value={value.header ?? ""}
+                  maxLength={INTERACTIVE_LIMITS.headerTextMaxLength}
+                  onChange={(e) => setField({ header: e.target.value })}
+                  className="bg-muted text-foreground"
+                />
+              </Field>
+              <Field
+                label={t("footer")}
+                counter={`${(value.footer ?? "").length}/${INTERACTIVE_LIMITS.footerMaxLength}`}
+              >
+                <Input
+                  value={value.footer ?? ""}
+                  maxLength={INTERACTIVE_LIMITS.footerMaxLength}
+                  onChange={(e) => setField({ footer: e.target.value })}
+                  className="bg-muted text-foreground"
+                />
+              </Field>
+            </div>
+          )}
 
           {value.kind === "buttons" ? (
             <ButtonsEditor value={value} onChange={onChange} advanced={advanced} />
-          ) : (
+          ) : value.kind === "list" ? (
             <ListEditor value={value} onChange={onChange} advanced={advanced} />
+          ) : (
+            <CarouselEditor value={value} onChange={onChange} />
           )}
 
           <label className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -464,6 +491,112 @@ function KindButton({
     >
       {label}
     </button>
+  );
+}
+
+function CarouselEditor({
+  value,
+  onChange,
+}: {
+  value: Extract<InteractiveMessagePayload, { kind: "carousel" }>;
+  onChange: (p: InteractiveMessagePayload) => void;
+}) {
+  const updateCard = (index: number, patch: Partial<InteractiveCarouselCard>) => {
+    const next = value.cards.map((c, i) => (i === index ? { ...c, ...patch } : c));
+    onChange({ ...value, cards: next });
+  };
+
+  const addCard = () => {
+    if (value.cards.length >= 10) return;
+    onChange({
+      ...value,
+      cards: [
+        ...value.cards,
+        { media_type: "image", media_url: "", body: "", button_label: "", button_url: "" },
+      ],
+    });
+  };
+
+  const removeCard = (index: number) => {
+    if (value.cards.length <= 2) return;
+    onChange({
+      ...value,
+      cards: value.cards.filter((_, i) => i !== index),
+    });
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-medium text-muted-foreground">
+          Cards ({value.cards.length}/10)
+        </span>
+        {value.cards.length < 10 && (
+          <Button type="button" variant="outline" size="sm" onClick={addCard} className="h-7 text-xs">
+            <Plus className="mr-1 h-3 w-3" /> Add card
+          </Button>
+        )}
+      </div>
+
+      <div className="flex flex-col gap-2.5">
+        {value.cards.map((card, i) => (
+          <div key={i} className="rounded-md border border-border bg-muted/40 p-2.5">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-medium text-foreground">Card {i + 1}</span>
+              {value.cards.length > 2 && (
+                <button
+                  type="button"
+                  onClick={() => removeCard(i)}
+                  className="text-muted-foreground hover:text-red-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <select
+                value={card.media_type}
+                onChange={(e) =>
+                  updateCard(i, { media_type: e.target.value as "image" | "video" })
+                }
+                className="h-8 rounded-md border border-input bg-muted px-2 text-xs text-foreground"
+              >
+                <option value="image">Image</option>
+                <option value="video">Video</option>
+              </select>
+              <Input
+                value={card.media_url}
+                onChange={(e) => updateCard(i, { media_url: e.target.value })}
+                placeholder="https://... media URL"
+                className="col-span-2 h-8 bg-muted text-xs text-foreground"
+              />
+            </div>
+            <Input
+              value={card.body ?? ""}
+              maxLength={160}
+              onChange={(e) => updateCard(i, { body: e.target.value })}
+              placeholder="Card body (optional, max 160 chars)"
+              className="mt-2 h-8 bg-muted text-xs text-foreground"
+            />
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              <Input
+                value={card.button_label}
+                maxLength={20}
+                onChange={(e) => updateCard(i, { button_label: e.target.value })}
+                placeholder="Button label (max 20)"
+                className="h-8 bg-muted text-xs text-foreground"
+              />
+              <Input
+                value={card.button_url}
+                onChange={(e) => updateCard(i, { button_url: e.target.value })}
+                placeholder="https://... button URL"
+                className="h-8 bg-muted text-xs text-foreground"
+              />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 

@@ -37,6 +37,7 @@ import {
   engineSendInteractiveButtons,
   engineSendInteractiveList,
   engineSendMedia,
+  engineSendMediaCarousel,
   engineSendText,
 } from "./meta-send";
 import { decideFallback, resolveFallbackPolicy } from "./fallback";
@@ -682,24 +683,67 @@ async function advanceFromNodeKey(
     }
     if (node.node_type === "send_media") {
       const cfg = node.config as unknown as SendMediaNodeConfig;
+      const mediaItems =
+        Array.isArray(cfg.items) && cfg.items.length > 0
+          ? cfg.items
+          : [
+              {
+                media_type: cfg.media_type,
+                media_url: cfg.media_url,
+                caption: cfg.caption,
+                filename: cfg.filename,
+              },
+            ];
       try {
-        const { whatsapp_message_id } = await engineSendMedia({
-          accountId: run.account_id,
-    userId: run.user_id,
-          conversationId: run.conversation_id!,
-          contactId: run.contact_id!,
-          kind: cfg.media_type,
-          link: cfg.media_url,
-          caption: cfg.caption
-            ? interpolateVars(cfg.caption, run.vars)
-            : undefined,
-          filename: cfg.filename,
-        });
-        await logEvent(db, run.id, "message_sent", node.node_key, {
-          node_type: "send_media",
-          media_type: cfg.media_type,
-          whatsapp_message_id,
-        });
+        const carouselEligible =
+          cfg.send_mode === "carousel" &&
+          mediaItems.length >= 2 &&
+          mediaItems.every(
+            (m) => m.media_type === "image" || m.media_type === "video",
+          );
+
+        if (carouselEligible) {
+          const { whatsapp_message_id } = await engineSendMediaCarousel({
+            accountId: run.account_id,
+            userId: run.user_id,
+            conversationId: run.conversation_id!,
+            contactId: run.contact_id!,
+            bodyText: cfg.caption ? interpolateVars(cfg.caption, run.vars) : "Media",
+            items: mediaItems.slice(0, 10).map((m) => ({
+              mediaType: m.media_type as "image" | "video",
+              mediaUrl: m.media_url,
+              caption: m.caption ? interpolateVars(m.caption, run.vars) : undefined,
+              filename: m.filename,
+            })),
+            buttonLabel: cfg.carousel_button_label,
+            buttonUrl: cfg.carousel_button_url,
+          });
+          await logEvent(db, run.id, "message_sent", node.node_key, {
+            node_type: "send_media",
+            media_type: "carousel",
+            whatsapp_message_id,
+          });
+        } else {
+          for (const item of mediaItems) {
+            const { whatsapp_message_id } = await engineSendMedia({
+              accountId: run.account_id,
+              userId: run.user_id,
+              conversationId: run.conversation_id!,
+              contactId: run.contact_id!,
+              kind: item.media_type,
+              link: item.media_url,
+              caption: item.caption
+                ? interpolateVars(item.caption, run.vars)
+                : undefined,
+              filename: item.filename,
+            });
+            await logEvent(db, run.id, "message_sent", node.node_key, {
+              node_type: "send_media",
+              media_type: item.media_type,
+              whatsapp_message_id,
+            });
+          }
+        }
       } catch (err) {
         await logEvent(db, run.id, "error", node.node_key, {
           reason: "send_media_failed",

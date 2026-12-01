@@ -1,12 +1,16 @@
+import fs from 'node:fs'
 import {
   sendInteractiveButtons,
+  sendInteractiveCarousel,
   sendInteractiveList,
   sendMediaMessage,
   sendTextMessage,
+  uploadMediaToMeta,
   type InteractiveButton,
   type InteractiveListSection,
   type MediaKind,
 } from '@/lib/whatsapp/meta-api'
+import { readStorageObject } from '@/storage/local-storage'
 import type { InteractiveMessagePayload } from '@/lib/whatsapp/interactive'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import {
@@ -237,13 +241,32 @@ export async function engineSendMedia(
     args.accountId,
   )
 
+  let uploadedMediaId: string | undefined
+  const storageMatch = args.link.match(/\/api\/storage\/files\/([^/]+)\/(.+)$/)
+  if (storageMatch) {
+    const [, bucket, rawPath] = storageMatch
+    const found = readStorageObject(bucket, decodeURIComponent(rawPath))
+    if (found) {
+      const bytes = fs.readFileSync(found.filePath)
+      const up = await uploadMediaToMeta({
+        phoneNumberId,
+        accessToken,
+        bytes,
+        contentType: found.contentType || 'application/octet-stream',
+        filename: args.filename,
+      })
+      uploadedMediaId = up.id
+    }
+  }
+
   const attempt = async (phone: string): Promise<string> => {
     const r = await sendMediaMessage({
       phoneNumberId,
       accessToken,
       to: phone,
       kind: args.kind,
-      link: args.link,
+      link: uploadedMediaId ? '' : args.link,
+      mediaId: uploadedMediaId,
       caption: args.caption,
       filename: args.filename,
     })
@@ -293,6 +316,146 @@ export async function engineSendMedia(
     .from('conversations')
     .update({
       last_message_text: preview,
+      last_message_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', args.conversationId)
+    .eq('account_id', args.accountId)
+
+  return { whatsapp_message_id: waMessageId }
+}
+
+export async function engineSendMediaCarousel(args: {
+  accountId: string
+  userId: string
+  conversationId: string
+  contactId: string
+  bodyText: string
+  items: Array<{
+    mediaType: 'image' | 'video'
+    mediaUrl: string
+    caption?: string
+    filename?: string
+  }>
+  buttonLabel?: string
+  buttonUrl?: string
+}): Promise<{ whatsapp_message_id: string }> {
+  const db = supabaseAdmin()
+
+  const { data: contact, error: contactErr } = await db
+    .from('contacts')
+    .select('id, phone, wa_user_id')
+    .eq('id', args.contactId)
+    .eq('account_id', args.accountId)
+    .maybeSingle()
+  if (contactErr || !contact) {
+    throw new Error(t('send.contactNotFound'))
+  }
+
+  await assertConversationInAccount(db, args.conversationId, args.accountId)
+
+  const sendTarget = resolveContactSendTarget(contact)
+  if (!sendTarget) {
+    throw new Error(
+      t('send.noWhatsAppAddress', { phone: contact.phone || t('send.none') })
+    )
+  }
+  const sanitized = sendTarget.target
+
+  const { phoneNumberId, accessToken } = await loadAccountMetaCredentials(
+    db,
+    args.accountId,
+  )
+
+  const cards = await Promise.all(
+    args.items.slice(0, 10).map(async (item) => {
+      let mediaId: string | undefined
+      const storageMatch = item.mediaUrl.match(/\/api\/storage\/files\/([^/]+)\/(.+)$/)
+      if (storageMatch) {
+        const [, bucket, rawPath] = storageMatch
+        const found = readStorageObject(bucket, decodeURIComponent(rawPath))
+        if (found) {
+          const bytes = fs.readFileSync(found.filePath)
+          const up = await uploadMediaToMeta({
+            phoneNumberId,
+            accessToken,
+            bytes,
+            contentType: found.contentType || 'application/octet-stream',
+            filename: item.filename,
+          })
+          mediaId = up.id
+        }
+      }
+      return {
+        mediaType: item.mediaType,
+        mediaUrl: mediaId ? undefined : item.mediaUrl,
+        mediaId,
+        body: item.caption || undefined,
+        buttonLabel: (args.buttonLabel?.trim() || 'View').slice(0, 20),
+        buttonUrl: args.buttonUrl?.trim() || 'https://example.com',
+        rawUrl: item.mediaUrl,
+      }
+    }),
+  )
+
+  const variants = sendTarget.isPhone ? phoneVariants(sanitized) : [sanitized]
+  let workingPhone = sanitized
+  let waMessageId = ''
+  let lastError: unknown = null
+  for (const v of variants) {
+    try {
+      const r = await sendInteractiveCarousel({
+        phoneNumberId,
+        accessToken,
+        to: v,
+        bodyText: args.bodyText || 'Media',
+        cards,
+      })
+      waMessageId = r.messageId
+      workingPhone = v
+      lastError = null
+      break
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (!isRecipientNotAllowedError(msg)) throw err
+      lastError = err
+    }
+  }
+  if (lastError) throw lastError
+
+  if (sendTarget.isPhone && workingPhone !== sanitized) {
+    await db.from('contacts').update({ phone: workingPhone }).eq('id', contact.id)
+  }
+
+  const interactivePayload = {
+    kind: 'carousel' as const,
+    body: args.bodyText || 'Media',
+    cards: cards.map((c) => ({
+      media_type: c.mediaType,
+      media_url: c.rawUrl,
+      body: c.body,
+      button_label: c.buttonLabel,
+      button_url: c.buttonUrl,
+    })),
+  }
+
+  const { error: msgErr } = await db.from('messages').insert({
+    conversation_id: args.conversationId,
+    sender_type: 'bot',
+    content_type: 'interactive',
+    content_text: args.bodyText || '[carousel]',
+    interactive_payload: interactivePayload,
+    message_id: waMessageId,
+    status: 'sent',
+  })
+  if (msgErr) {
+    throw new Error(t('send.dbInsertFailed', { message: msgErr.message }))
+  }
+
+  await db
+    .from('conversations')
+    .update({
+      last_message_text: args.bodyText || '[carousel]',
       last_message_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     })
@@ -458,20 +621,20 @@ async function sendInteractiveViaMeta(
   const interactivePayload: InteractiveMessagePayload =
     input.kind === 'buttons'
       ? {
-          kind: 'buttons',
-          body: input.bodyText,
-          header: input.headerText,
-          footer: input.footerText,
-          buttons: input.buttons,
-        }
+        kind: 'buttons',
+        body: input.bodyText,
+        header: input.headerText,
+        footer: input.footerText,
+        buttons: input.buttons,
+      }
       : {
-          kind: 'list',
-          body: input.bodyText,
-          header: input.headerText,
-          footer: input.footerText,
-          button_label: input.buttonLabel,
-          sections: input.sections,
-        }
+        kind: 'list',
+        body: input.bodyText,
+        header: input.headerText,
+        footer: input.footerText,
+        button_label: input.buttonLabel,
+        sections: input.sections,
+      }
 
   const { error: msgErr } = await db.from('messages').insert({
     conversation_id: input.conversationId,

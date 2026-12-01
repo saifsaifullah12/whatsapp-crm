@@ -93,6 +93,15 @@ export interface SendMediaNodeConfig {
    * at upload time; the user can edit it.
    */
   filename?: string;
+  items?: Array<{
+    media_type: "image" | "video" | "document";
+    media_url: string;
+    caption?: string;
+    filename?: string;
+  }>;
+  send_mode?: "normal" | "carousel";
+  carousel_button_label?: string;
+  carousel_button_url?: string;
   /** Auto-advance target after the send lands at Meta. */
   next_node_key: string;
 }

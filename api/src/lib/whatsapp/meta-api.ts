@@ -448,17 +448,43 @@ export interface SendMediaMessageArgs {
  * OGG/Opus file as a playable voice note (waveform) rather than a file
  * attachment.
  */
+export async function uploadMediaToMeta(args: {
+  phoneNumberId: string
+  accessToken: string
+  bytes: Uint8Array
+  contentType: string
+  filename?: string
+}): Promise<{ id: string }> {
+  const { phoneNumberId, accessToken, bytes, contentType, filename } = args
+  const form = new FormData()
+  form.append('messaging_product', 'whatsapp')
+  const blob = new Blob([new Uint8Array(bytes)], { type: contentType || 'application/octet-stream' })
+  form.append('file', blob, filename || 'file')
+
+  const response = await fetch(`${META_API_BASE}/${phoneNumberId}/media`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${accessToken}` },
+    body: form,
+  })
+  if (!response.ok) {
+    await throwMetaError(response, `Meta media upload error: ${response.status}`)
+  }
+  const data = (await response.json()) as { id?: string }
+  if (!data.id) throw new Error('Meta media upload did not return an id')
+  return { id: data.id }
+}
+
 export async function sendMediaMessage(
-  args: SendMediaMessageArgs,
+  args: SendMediaMessageArgs & { mediaId?: string },
 ): Promise<MetaSendResult> {
-  const { phoneNumberId, accessToken, to, kind, link, caption, filename, contextMessageId } = args
-  if (!link) throw new Error('sendMediaMessage requires a link.')
+  const { phoneNumberId, accessToken, to, kind, link, mediaId, caption, filename, contextMessageId } = args
+  if (!link && !mediaId) throw new Error('sendMediaMessage requires a link or mediaId.')
   const url = `${META_API_BASE}/${phoneNumberId}/messages`
 
   // Audio accepts neither caption nor filename per Meta's spec — adding
   // either yields a 400. image/video/document accept a caption; only
   // document accepts a filename.
-  const media: Record<string, unknown> = { link }
+  const media: Record<string, unknown> = mediaId ? { id: mediaId } : { link }
   if (caption && kind !== 'audio') media.caption = caption
   if (kind === 'document' && filename) media.filename = filename
 
@@ -934,6 +960,10 @@ export const INTERACTIVE_LIMITS = {
   maxListRowsTotal: 10,
   listRowTitleMaxLength: 24,
   listRowDescriptionMaxLength: 72,
+  minCarouselCards: 2,
+  maxCarouselCards: 10,
+  carouselCardBodyMaxLength: 160,
+  carouselCtaLabelMaxLength: 20,
   bodyMaxLength: 1024,
   footerMaxLength: 60,
   headerTextMaxLength: 60,
@@ -1234,6 +1264,87 @@ export async function getMediaUrl(
     mimeType: data.mime_type || 'application/octet-stream',
     fileSize: Number.isFinite(size) && size >= 0 ? size : null,
   }
+}
+
+export interface InteractiveCarouselCardInput {
+  mediaType: 'image' | 'video'
+  mediaUrl?: string
+  mediaId?: string
+  body?: string
+  buttonLabel: string
+  buttonUrl: string
+}
+
+export interface SendInteractiveCarouselArgs {
+  phoneNumberId: string
+  accessToken: string
+  to: string
+  bodyText: string
+  cards: InteractiveCarouselCardInput[]
+  contextMessageId?: string
+}
+
+export async function sendInteractiveCarousel(
+  args: SendInteractiveCarouselArgs
+): Promise<{ messageId: string }> {
+  const { phoneNumberId, accessToken, to, bodyText, cards, contextMessageId } =
+    args
+  if (
+    cards.length < INTERACTIVE_LIMITS.minCarouselCards ||
+    cards.length > INTERACTIVE_LIMITS.maxCarouselCards
+  ) {
+    throw new Error(
+      `Carousel must have between ${INTERACTIVE_LIMITS.minCarouselCards} and ${INTERACTIVE_LIMITS.maxCarouselCards} cards (got ${cards.length})`
+    )
+  }
+
+  const interactive: Record<string, unknown> = {
+    type: 'carousel',
+    body: { text: bodyText },
+    action: {
+      cards: cards.map((card, cardIndex) => ({
+        card_index: cardIndex,
+        type: 'cta_url',
+        header: {
+          type: card.mediaType,
+          [card.mediaType]: card.mediaId
+            ? { id: card.mediaId }
+            : { link: card.mediaUrl },
+        },
+        ...(card.body?.trim() ? { body: { text: card.body.trim() } } : {}),
+        action: {
+          name: 'cta_url',
+          parameters: {
+            display_text: card.buttonLabel,
+            url: card.buttonUrl,
+          },
+        },
+      })),
+    },
+  }
+
+  const body: Record<string, unknown> = {
+    messaging_product: 'whatsapp',
+    ...recipientFields(to),
+    type: 'interactive',
+    interactive,
+  }
+  if (contextMessageId) body.context = { message_id: contextMessageId }
+
+  const url = `${META_API_BASE}/${phoneNumberId}/messages`
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok) {
+    await throwMetaError(response, `Meta API error: ${response.status}`)
+  }
+  const data = (await response.json()) as { messages?: Array<{ id?: string }> }
+  return { messageId: data.messages?.[0]?.id ?? '' }
 }
 
 export interface DownloadMediaArgs {

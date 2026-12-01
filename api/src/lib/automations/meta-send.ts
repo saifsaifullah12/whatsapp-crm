@@ -99,6 +99,9 @@ export async function engineSendInteractive(
       buttons: payload.buttons,
     })
   }
+  if (payload.kind === 'carousel') {
+    throw new Error('Carousel interactive messages are not yet supported in automations')
+  }
   return engineSendInteractiveList({
     ...common,
     bodyText: payload.body,

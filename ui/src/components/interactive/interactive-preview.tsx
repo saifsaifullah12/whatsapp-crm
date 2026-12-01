@@ -1,5 +1,5 @@
 
-import { List, Reply } from "lucide-react";
+import { ExternalLink, List, Reply } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { InteractiveMessagePayload } from "@/lib/whatsapp/interactive";
 
@@ -44,7 +44,7 @@ export function InteractivePreview({
       )}
     >
       <div className="px-3 py-2">
-        {payload.header ? (
+        {payload.kind !== "carousel" && payload.header ? (
           <p className="mb-1 break-words text-sm font-semibold">
             {payload.header}
           </p>
@@ -54,12 +54,51 @@ export function InteractivePreview({
             <span className="text-muted-foreground">{bodyLabel}</span>
           )}
         </p>
-        {payload.footer ? (
+        {payload.kind !== "carousel" && payload.footer ? (
           <p className="mt-1 break-words text-[11px] text-muted-foreground">
             {payload.footer}
           </p>
         ) : null}
       </div>
+      {payload.kind === "carousel" ? (
+        <div className="flex snap-x snap-mandatory gap-2 overflow-x-auto px-2 pb-2.5">
+          {payload.cards.map((card, i) => (
+            <div
+              key={i}
+              className="w-48 shrink-0 snap-start overflow-hidden rounded-md border border-border bg-background"
+            >
+              {card.media_url ? (
+                card.media_type === "video" ? (
+                  <video
+                    src={card.media_url}
+                    className="h-28 w-full bg-muted object-cover"
+                    muted
+                  />
+                ) : (
+                  <img
+                    src={card.media_url}
+                    alt={card.body || `Card ${i + 1}`}
+                    className="h-28 w-full bg-muted object-cover"
+                  />
+                )
+              ) : (
+                <div className="flex h-28 w-full items-center justify-center bg-muted text-xs text-muted-foreground">
+                  {card.media_type === "video" ? "Video" : "Image"} {i + 1}
+                </div>
+              )}
+              {card.body ? (
+                <p className="line-clamp-3 px-2.5 pt-2 text-xs text-foreground">
+                  {card.body}
+                </p>
+              ) : null}
+              <div className="mt-2 flex items-center justify-center gap-1 border-t border-border px-2 py-1.5 text-xs font-medium text-primary">
+                <ExternalLink className="h-3 w-3 shrink-0" />
+                <span className="truncate">{card.button_label || buttonLabel}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : null}
 
       {payload.kind === "buttons" ? (
         <div className="flex flex-col border-t border-border">
@@ -75,7 +114,7 @@ export function InteractivePreview({
             </button>
           ))}
         </div>
-      ) : (
+      ) : payload.kind === "list" ? (
         <button
           type="button"
           disabled
@@ -84,7 +123,7 @@ export function InteractivePreview({
           <List className="h-3.5 w-3.5" />
           <span className="truncate">{payload.button_label || menuLabel}</span>
         </button>
-      )}
+      ) : null}
     </div>
   );
 }
